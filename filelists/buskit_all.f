@@ -1,0 +1,20 @@
+# CrocoScale_BusKit — Complete Synthesizable RTL Library (Dependency Order)
+rtl/common/cdc/cdc_gray_reg.sv
+rtl/common/cdc/cdc_sync_2ff.sv
+rtl/common/cdc/rst_sync_aasd.sv
+rtl/common/cdc/cdc_reset_ctrlr.sv
+rtl/common/cdc/cdc_fifo_gray_clearable.sv
+rtl/common/security/pmp_math.sv
+rtl/axi4/decoupler/axi_decoupler.sv
+rtl/axi4/watchdog/axi_watchdog_master_monitor.sv
+rtl/axi4/watchdog/axi_watchdog_slave_monitor.sv
+rtl/axil/decoupler/axil_decoupler.sv
+rtl/axil/watchdog/axil_watchdog_master_monitor.sv
+rtl/axil/watchdog/axil_watchdog_slave_monitor.sv
+rtl/wb_b4/cdc/wb_b4_cdc.sv
+rtl/wb_b4/cdc/wbb4_cdc_test_regfile.sv
+rtl/wb_b4/cdc/wbb4_cdc_top.sv
+rtl/bridges/axil_to_wb/bridge_soc_to_fabric_slave.sv
+rtl/bridges/axil_to_wb/axil_to_wb_bridge.sv
+rtl/bridges/wb_to_axi4/bridge_fabric_master_to_soc.sv
+rtl/bridges/wb_to_axi4/wb_to_axi4_bridge.sv

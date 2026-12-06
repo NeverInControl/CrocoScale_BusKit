@@ -2,22 +2,38 @@
 # CrocoScale_BusKit — .gitignore
 # ==============================================================================
 
+# Verification Build Directories
+build/
+verif/build/
+xsim.dir/
+covdb/
+cov_report/
+.Xil/
+
 # Simulation & Compilation Outputs
 *.vvp
 *.vcd
 *.fst
 *.ghw
+*.wdb
 *.out
 a.out
 
-# Synthesis & STA Temporary Logs / Netlists
+# Vivado / EDA Tool Logs & Journals
 *.log
 *.jou
 *.pb
 *.str
-*.Xil/
+webtalk*
+xelab*
+xvlog*
+xsim*
+xcrg*
+
+# Synthesis, STA & Formal Artifacts
 *_synth.v
 *_gls_netlist.v
+*.il
 *.json
 *.smt2
 
@@ -27,4 +43,3 @@ Thumbs.db
 desktop.ini
 *.swp
 .vscode/
-
