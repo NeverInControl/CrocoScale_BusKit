@@ -69,14 +69,21 @@ module f_axil_props #(
             ar_pend_q <= ar_avail - (r_hs ? CNT_WIDTH'(1) : '0);
         end
 
-        // Reset outputs low check
+        // Reset outputs low check (AMBA AXI4 §A3.1.2)
         if (f_past_valid && !$past(rstn_i) && rstn_i) begin
-            if (!ASSUME_MASTER) begin
+            if (ASSUME_MASTER) begin
+                assume (!awvalid);
+                assume (!wvalid);
+                assume (!arvalid);
+            end else begin
                 assert (!awvalid);
                 assert (!wvalid);
                 assert (!arvalid);
             end
-            if (!ASSUME_SLAVE) begin
+            if (ASSUME_SLAVE) begin
+                assume (!bvalid);
+                assume (!rvalid);
+            end else begin
                 assert (!bvalid);
                 assert (!rvalid);
             end

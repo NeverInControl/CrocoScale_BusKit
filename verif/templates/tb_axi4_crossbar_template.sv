@@ -14,11 +14,14 @@
              -Files .\templates\tb_axi4_crossbar_template.sv -UseXilinxPC
      - Plug in an external 2x2 crossbar DUT wrapper (`module ext_axi4_crossbar_2x2`):
          Compile with -d EXT_CROSSBAR_DUT plus your wrapper and DUT RTL files.
+         Add -d EXT_NO_M_SECURE if the external crossbar does not implement
+         M_SECURE region security filtering on M1.
        Optional plusargs:
          +SEED=<hex> +NUM_TXNS=<int> +ONLY_SUITE=<1..6>
  ============================================================================== */
 
 `timescale 1ns / 1ps
+`default_nettype wire
 
 `ifndef EXT_CROSSBAR_DUT
 // Clean AMBA AXI4-Full behavioral 2x2 reference crossbar for template self-test
@@ -593,7 +596,11 @@ module tb_axi4_crossbar_template;
     localparam int DATA_W       = 32;
     localparam int STRB_W       = (DATA_W / 8);
     localparam int MEM_BYTES    = 4096;
+`ifdef EXT_NO_M_SECURE
+    localparam bit HAS_M_SECURE = 1'b0;
+`else
     localparam bit HAS_M_SECURE = 1'b1;
+`endif
 
     localparam logic [31:0] BASE_M0    = 32'h0000_0000;
     localparam logic [31:0] BASE_M1    = 32'h0001_0000;

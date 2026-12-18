@@ -117,7 +117,11 @@ Under AMBA AXI4 §A3.3.1, a direct wire between `AXI_M_STRICT_SEQ` and `AXI_S_CO
 - Without `-d USE_XILINX_PC`, both wrappers compile into passive zero-overhead stubs so every testbench runs unchanged in Icarus Verilog and fast `-O3` `xsim`.
 - With `run_xsim.ps1 -UseXilinxPC`, Vivado's `sc_util_v1_0` and `axi_protocol_checker_v2_0` are dynamically resolved from `$env:XILINX_VIVADO`.
 - Reset must remain asserted for at least `16` clock cycles (`repeat (20) @(posedge clk);` in all BusKit testbenches).
-- **Known Vivado `axi_protocol_checker_v2_0_21` Quirk**: Line 3809 (`WLastPush_Internal`) omits `!AWEmpty`, which causes false `WDATA_NUM`/`WSTRB`/`WCAM_UNDERFLOW` flags if a multi-beat early-`W` beat follows an empty 1-beat `AWLEN=0` burst. `axi4_slave_bfm` defaults `RANDOM_EARLY_W = 1'b0` in `AXI_S_RANDOM` to avoid this tool bug while keeping `AXI_S_DATA_FIRST` and `axi4_protocol_monitor` fully active.
+- **Automated Vivado `axi_protocol_checker_v2_0_21` Erratum Triage**:
+  - Line 3809 (`WLastPush_Internal = (WCountIn == AWLENOut+1) ? 1'b1 : WLastPush`) omits `!AWEmpty`, causing false `BIT(21)` (`AXI_ERRM_WDATA_NUM`) and cascading `BIT(22)` (`AXI_ERRM_WSTRB`) errors when a legal multi-beat `W`-before-`AW` burst hits `WCountIn == stale_AWLENOut + 1` while `AWCMD` is empty.
+  - `xilinx_pc_axi4` mirrors XPC's `AWCMD` ring-buffer/counter state from the bus pins and automatically tags every `BIT(21)`/`BIT(22)` hit as `[XPC_ERRATUM_CONFIRMED]` (exact L3809 trigger observed), `[XPC_ERRATUM_POSSIBLE]` (prior early-`W` traffic), or `[XPC_VERIFIED_REAL]` (no early-`W` trigger — genuine DUT violation), and tags `BIT(79)`/`BIT(80)` CAM overflows as `[XPC_CAPACITY_LIMIT]`.
+  - `run_xsim.ps1` prints a dedicated **Xilinx PC Triage Summary** cross-checking `[XPC_ERRATUM_CONFIRMED]` against BusKit's `axi4_protocol_monitor`. By default it still flags the run so tool errata are never silently buried; passing `-AllowKnownXpcErrata` (and optionally `MASK_KNOWN_ERRATA = 1'b1` on `xilinx_pc_axi4`) accepts a run only when *all* XPC hits are confirmed L3809 false positives and BusKit's monitors report 0 errors.
+  - `axi4_slave_bfm` defaults `RANDOM_EARLY_W = 1'b0` in `AXI_S_RANDOM` to avoid unnecessary XPC L3809 noise while keeping `AXI_S_DATA_FIRST` and `axi4_protocol_monitor` fully active.
 
 ---
 

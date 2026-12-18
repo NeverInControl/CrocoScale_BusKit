@@ -17,12 +17,13 @@
 `timescale 1ns / 1ps
 
 module axi4_master_bfm #(
-    parameter int AXI_ID_WIDTH   = 4,
-    parameter int ADDR_WIDTH     = 32,
-    parameter int DATA_WIDTH     = 32,
-    parameter int STRB_WIDTH     = (DATA_WIDTH / 8),
-    parameter int WATCH_CYCS     = 2000,
-    parameter bit IDLE_X_PAYLOAD = 1'b0
+    parameter int         AXI_ID_WIDTH    = 4,
+    parameter int         ADDR_WIDTH      = 32,
+    parameter int         DATA_WIDTH      = 32,
+    parameter int         STRB_WIDTH      = (DATA_WIDTH / 8),
+    parameter int         WATCH_CYCS      = 2000,
+    parameter bit         IDLE_X_PAYLOAD  = 1'b0,
+    parameter logic [3:0] DEFAULT_AXCACHE = 4'b0000
 )(
     input  logic                    clk_i,
     input  logic                    rstn_i,
@@ -78,6 +79,7 @@ module axi4_master_bfm #(
     logic [31:0]           rng_w_q, rng_r_q;
     logic                  idle_x_en_q;
     logic                  xstorm_q;
+    logic [3:0]            awcache_cfg_q, arcache_cfg_q;
 
     logic [AXI_ID_WIDTH-1:0] awid_r, arid_r;
     logic [ADDR_WIDTH-1:0]   awaddr_r, araddr_r;
@@ -134,24 +136,33 @@ module axi4_master_bfm #(
     end
 
     initial begin
-        rng_w_q     = 32'hA400_0001;
-        rng_r_q     = 32'hA400_0002;
-        idle_x_en_q = IDLE_X_PAYLOAD;
-        xstorm_q    = 1'b0;
-        awid_r      = '0; awaddr_r  = '0; awlen_r   = 8'd0;
-        awsize_r    = 3'd2; awburst_r = 2'b01; awlock_r = 1'b0;
-        awcache_r   = 4'd0; awprot_r  = 3'd0;  awvalid_r = 1'b0;
-        wdata_r     = '0; wstrb_r   = {STRB_WIDTH{1'b1}};
-        wlast_r     = 1'b0; wvalid_r = 1'b0; bready_r = 1'b0;
-        arid_r      = '0; araddr_r  = '0; arlen_r   = 8'd0;
-        arsize_r    = 3'd2; arburst_r = 2'b01; arlock_r = 1'b0;
-        arcache_r   = 4'd0; arprot_r  = 3'd0;  arvalid_r = 1'b0;
-        rready_r    = 1'b0;
+        rng_w_q       = 32'hA400_0001;
+        rng_r_q       = 32'hA400_0002;
+        idle_x_en_q   = IDLE_X_PAYLOAD;
+        xstorm_q      = 1'b0;
+        awcache_cfg_q = DEFAULT_AXCACHE;
+        arcache_cfg_q = DEFAULT_AXCACHE;
+        awid_r        = '0; awaddr_r  = '0; awlen_r   = 8'd0;
+        awsize_r      = 3'd2; awburst_r = 2'b01; awlock_r = 1'b0;
+        awcache_r     = DEFAULT_AXCACHE; awprot_r  = 3'd0;  awvalid_r = 1'b0;
+        wdata_r       = '0; wstrb_r   = {STRB_WIDTH{1'b1}};
+        wlast_r       = 1'b0; wvalid_r = 1'b0; bready_r = 1'b0;
+        arid_r        = '0; araddr_r  = '0; arlen_r   = 8'd0;
+        arsize_r      = 3'd2; arburst_r = 2'b01; arlock_r = 1'b0;
+        arcache_r     = DEFAULT_AXCACHE; arprot_r  = 3'd0;  arvalid_r = 1'b0;
+        rready_r      = 1'b0;
     end
 
     task automatic set_idle_x(input logic en);
         begin
             idle_x_en_q = en;
+        end
+    endtask
+
+    task automatic set_axcache(input logic [3:0] awcache_val, input logic [3:0] arcache_val);
+        begin
+            awcache_cfg_q = awcache_val;
+            arcache_cfg_q = arcache_val;
         end
     endtask
 
@@ -188,11 +199,11 @@ module axi4_master_bfm #(
             arvalid_r <= 1'b0; rready_r  <= 1'b0;
             awid_r    <= '0;   awaddr_r  <= '0;   awlen_r   <= 8'd0;
             awsize_r  <= 3'd2; awburst_r <= 2'b01; awlock_r <= 1'b0;
-            awcache_r <= 4'd0; awprot_r  <= 3'd0;
+            awcache_r <= awcache_cfg_q; awprot_r  <= 3'd0;
             wdata_r   <= '0;   wstrb_r   <= {STRB_WIDTH{1'b1}}; wlast_r <= 1'b0;
             arid_r    <= '0;   araddr_r  <= '0;   arlen_r   <= 8'd0;
             arsize_r  <= 3'd2; arburst_r <= 2'b01; arlock_r <= 1'b0;
-            arcache_r <= 4'd0; arprot_r  <= 3'd0;
+            arcache_r <= arcache_cfg_q; arprot_r  <= 3'd0;
         end
     endtask
 
@@ -252,7 +263,7 @@ module axi4_master_bfm #(
             xstorm_q  <= 1'b0;
             awid_r    <= id;    awaddr_r  <= addr;  awlen_r   <= len;
             awsize_r  <= size;  awburst_r <= burst; awlock_r  <= 1'b0;
-            awcache_r <= 4'd0;  awprot_r  <= prot;
+            awcache_r <= awcache_cfg_q; awprot_r <= prot;
             wdata_r   <= tx_wdata[0];
             wstrb_r   <= tx_wstrb[0];
             wlast_r   <= (n_beats == 1);
@@ -365,7 +376,7 @@ module axi4_master_bfm #(
             xstorm_q  <= 1'b0;
             arid_r    <= id;    araddr_r  <= addr;  arlen_r   <= len;
             arsize_r  <= size;  arburst_r <= burst; arlock_r  <= 1'b0;
-            arcache_r <= 4'd0;  arprot_r  <= prot;  arvalid_r <= 1'b1;
+            arcache_r <= arcache_cfg_q; arprot_r <= prot; arvalid_r <= 1'b1;
             rready_r  <= (m == AXI_M_EARLY_READY) ? 1'b1 : 1'b0;
 
             cyc = 0;
@@ -433,7 +444,7 @@ module axi4_master_bfm #(
             xstorm_q  <= 1'b0;
             awid_r    <= id;    awaddr_r  <= addr;  awlen_r   <= len;
             awsize_r  <= size;  awburst_r <= burst; awlock_r  <= 1'b0;
-            awcache_r <= 4'd0;  awprot_r  <= 3'd0;
+            awcache_r <= awcache_cfg_q; awprot_r <= 3'd0;
             wdata_r   <= tx_wdata[0];
             wstrb_r   <= tx_wstrb[0];
             wlast_r   <= (n_beats == 1);
@@ -562,7 +573,7 @@ module axi4_master_bfm #(
                 AXI_FLT_ILLEGAL_WSTRB: begin
                     // AMBA §A3.4.3 violation: active WSTRB outside narrow transfer active byte lanes
                     awid_r    <= 4'hD;
-                    awaddr_r  <= {legal_addr[31:2], 2'b00};
+                    awaddr_r  <= {legal_addr[ADDR_WIDTH-1:2], 2'b00};
                     awlen_r   <= 8'd0;
                     awsize_r  <= variant_bit ? 3'd1 : 3'd0; // 2B or 1B at offset 0
                     awburst_r <= 2'b01;
@@ -657,7 +668,7 @@ module axi4_master_bfm #(
             ok          = 1'b0;
 
             xstorm_q  <= 1'b0;
-            awlock_r  <= 1'b0; awcache_r <= 4'd0; awprot_r <= prot;
+            awlock_r  <= 1'b0; awcache_r <= awcache_cfg_q; awprot_r <= prot;
             bready_r  <= 1'b1;
 
             if (n_bursts > 0) begin
@@ -744,7 +755,7 @@ module axi4_master_bfm #(
             b_desc_done   = 16'd0;
 
             xstorm_q  <= 1'b0;
-            awlock_r  <= 1'b0; awcache_r <= 4'd0;
+            awlock_r  <= 1'b0; awcache_r <= awcache_cfg_q;
             bready_r  <= 1'b1;
 
             if (n_bursts > 0) begin
@@ -848,7 +859,7 @@ module axi4_master_bfm #(
             ok          = 1'b0;
 
             xstorm_q  <= 1'b0;
-            arlock_r  <= 1'b0; arcache_r <= 4'd0; arprot_r <= prot;
+            arlock_r  <= 1'b0; arcache_r <= arcache_cfg_q; arprot_r <= prot;
             rready_r  <= 1'b1;
 
             if (n_bursts > 0) begin
@@ -922,7 +933,7 @@ module axi4_master_bfm #(
             end
 
             xstorm_q  <= 1'b0;
-            arlock_r  <= 1'b0; arcache_r <= 4'd0;
+            arlock_r  <= 1'b0; arcache_r <= arcache_cfg_q;
             rready_r  <= 1'b1;
 
             if (n_bursts > 0) begin

@@ -17,6 +17,7 @@
  ============================================================================== */
 
 `timescale 1ns / 1ps
+`default_nettype wire
 
 module tb_axi4_cdc_template;
     `include "axi_vip_funcs.svh"
@@ -126,6 +127,7 @@ module tb_axi4_cdc_template;
     );
 
     int errs;
+    logic xpc_any_err;
     initial begin
         logic [ID_W-1:0] bid;
         logic [1:0]      bresp;
@@ -146,10 +148,11 @@ module tb_axi4_cdc_template;
         ha_tbl[3] = 5.0;  hb_tbl[3] = 7.3;   // Coprime irrational ratio
         ha_tbl[4] = 10.0; hb_tbl[4] = 1.0;   // 10x fast destination
 
-        errs   = 0;
-        rng    = 32'hCDC0_1234;
-        mode_m = AXI_M_RANDOM;
-        mode_s = AXI_S_RANDOM;
+        errs        = 0;
+        xpc_any_err = 1'b0;
+        rng         = 32'hCDC0_1234;
+        mode_m      = AXI_M_RANDOM;
+        mode_s      = AXI_S_RANDOM;
 
         for (ratio_idx = 0; ratio_idx < 5; ratio_idx = ratio_idx + 1) begin
             u_clk_rst.set_clock_half_periods(ha_tbl[ratio_idx], hb_tbl[ratio_idx]);
@@ -186,6 +189,13 @@ module tb_axi4_cdc_template;
             @(posedge clk_a);
             u_sb.verify_all_mem("CDC_RATIO_SWEEP", errs);
             u_sb.verify_quiescent("CDC_RATIO_SWEEP", errs);
+            // Sample XPC before the next clock-ratio reset clears pc_status_o
+            if (xpc_a_err || (mon_a_errs != 0)) begin
+                $display("[FAIL] CDC ratio #%0d (%.1fns : %.1fns): mon_a=%0d xpc_a=%b",
+                         ratio_idx, ha_tbl[ratio_idx], hb_tbl[ratio_idx], mon_a_errs, xpc_a_err);
+                xpc_any_err = xpc_any_err | xpc_a_err;
+                errs        = errs + 1;
+            end
         end
 
         // Pipelined multi-outstanding burst check
@@ -210,10 +220,11 @@ module tb_axi4_cdc_template;
         u_clk_rst.pulse_rstn_b(1.0);
         repeat (5) @(posedge clk_a);
 
-        if ((errs == 0) && (mon_a_errs == 0) && (sb_errs == 0) && !xpc_a_err) begin
+        xpc_any_err = xpc_any_err | xpc_a_err;
+        if ((errs == 0) && (mon_a_errs == 0) && (sb_errs == 0) && !xpc_any_err) begin
             $display("[PASS] tb_axi4_cdc_template passed all 5 clock-ratio sweeps + pipelined bursts + CDC helpers!");
         end else begin
-            $display("[FAIL] tb_axi4_cdc_template errs=%0d mon=%0d sb=%0d xpc=%b", errs, mon_a_errs, sb_errs, xpc_a_err);
+            $display("[FAIL] tb_axi4_cdc_template errs=%0d mon=%0d sb=%0d xpc=%b", errs, mon_a_errs, sb_errs, xpc_any_err);
             $fatal(1, "tb_axi4_cdc_template failed");
         end
         $finish;

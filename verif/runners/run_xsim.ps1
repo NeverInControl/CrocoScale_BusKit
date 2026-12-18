@@ -2,7 +2,8 @@
 .SYNOPSIS
   Portable Vivado xsim runner for CrocoScale_BusKit supporting multi-seed stress,
   optional AMD/Xilinx 160-rule axi_protocol_checker_v2_0_21_top sign-off
-  (-UseXilinxPC), and Statement/Branch/Condition/Toggle coverage (-Coverage).
+  (-UseXilinxPC), automated Vivado XPC erratum triage (-AllowKnownXpcErrata),
+  and Statement/Branch/Condition/Toggle coverage (-Coverage).
 
 .EXAMPLE
   .\runners\run_xsim.ps1 -Top tb_vip_selftest -Files .\selftest\tb_vip_selftest.sv -UseXilinxPC -Coverage
@@ -18,6 +19,7 @@ param(
     [string[]]$Seeds = @("C0C05CA1"),
     [string[]]$PlusArgs = @(),
     [switch]$UseXilinxPC,
+    [switch]$AllowKnownXpcErrata,
     [switch]$Coverage,
     [string]$WorkDir = ""
 )
@@ -49,6 +51,10 @@ if (-not $WorkDir) {
 if (Test-Path $WorkDir) { Remove-Item -Recurse -Force $WorkDir }
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 
+function Format-FlistPath([string]$p) {
+    return '"' + ($p -replace '\\', '/') + '"'
+}
+
 # Collect kit library sources from filelists/buskit_vip.f
 $KitFlist = Join-Path $KitRoot "filelists\buskit_vip.f"
 $KitFiles = @()
@@ -59,11 +65,8 @@ foreach ($line in Get-Content $KitFlist) {
     }
 }
 
-# Collect user files (explicit + optional filelist)
+# Collect user files: Filelist BEFORE explicit Files so SV packages/RTL compile before wrappers/TBs
 $UserFiles = @()
-foreach ($f in $Files) {
-    $UserFiles += (Resolve-Path $f).Path
-}
 if ($Filelist) {
     $flAbs  = (Resolve-Path $Filelist).Path
     $flBase = Split-Path -Parent $flAbs
@@ -74,34 +77,51 @@ if ($Filelist) {
                 $UserFiles += $trim
             } elseif (Test-Path (Join-Path $flBase $trim)) {
                 $UserFiles += (Resolve-Path (Join-Path $flBase $trim)).Path
+            } elseif (Test-Path (Join-Path (Get-Location).Path $trim)) {
+                $UserFiles += (Resolve-Path (Join-Path (Get-Location).Path $trim)).Path
             } else {
                 $UserFiles += (Resolve-Path (Join-Path $RepoRoot $trim)).Path
             }
         }
     }
 }
+foreach ($f in $Files) {
+    $UserFiles += (Resolve-Path $f).Path
+}
 
-$XvlogArgs = @("-sv", "-i", $PkgDir)
+# Emit a response file (-f compile.f) to avoid Windows' 8191-char command-line limit on large external libraries
+$CompileLines = @()
+$CompileLines += "-i " + (Format-FlistPath $PkgDir)
 foreach ($inc in $IncludeDirs) {
-    $XvlogArgs += @("-i", (Resolve-Path $inc).Path)
+    $CompileLines += "-i " + (Format-FlistPath (Resolve-Path $inc).Path)
 }
 foreach ($def in $Defines) {
-    $XvlogArgs += @("-d", $def)
+    $CompileLines += "-d $def"
 }
 
 if ($UseXilinxPC) {
     $ScUtilInc = Join-Path $VivRoot "data\ip\xilinx\sc_util_v1_0\hdl\verilog"
     $ScUtilSv  = Join-Path $VivRoot "data\ip\xilinx\sc_util_v1_0\hdl\sc_util_v1_0_vl_rfs.sv"
     $XpcSv     = Join-Path $VivRoot "data\ip\xilinx\axi_protocol_checker_v2_0\hdl\axi_protocol_checker_v2_0_vl_rfs.sv"
-    $XvlogArgs += @("-d", "USE_XILINX_PC", "-i", $ScUtilInc, $ScUtilSv, $XpcSv)
+    $CompileLines += "-d USE_XILINX_PC"
+    if ($AllowKnownXpcErrata) {
+        $CompileLines += "-d XPC_ALLOW_KNOWN_ERRATA"
+    }
+    $CompileLines += "-i " + (Format-FlistPath $ScUtilInc)
+    $CompileLines += (Format-FlistPath $ScUtilSv)
+    $CompileLines += (Format-FlistPath $XpcSv)
 }
 
-$XvlogArgs += $KitFiles + $UserFiles
+foreach ($kf in $KitFiles)  { $CompileLines += (Format-FlistPath $kf) }
+foreach ($uf in $UserFiles) { $CompileLines += (Format-FlistPath $uf) }
+
+$CompileF = Join-Path $WorkDir "compile.f"
+[System.IO.File]::WriteAllLines($CompileF, $CompileLines, (New-Object System.Text.UTF8Encoding($false)))
 
 Push-Location $WorkDir
 try {
     Write-Host "=== [buskit_verif][xsim] Compiling $Top (XilinxPC=$UseXilinxPC, Coverage=$Coverage) ==="
-    & xvlog @XvlogArgs
+    & xvlog -sv -f $CompileF
     if ($LASTEXITCODE -ne 0) { throw "xvlog failed for $Top" }
 
     $SnapName = "sim_$Top"
@@ -126,7 +146,47 @@ try {
         & cmd /c $cmdLine 2>&1 | Tee-Object -FilePath $simLog
         $xsimRc = $LASTEXITCODE
         $simTxt = Get-Content $simLog -Raw
-        if (($xsimRc -ne 0) -or ($simTxt -match '\[FAIL\]|\[ERROR\]|Fatal:|ERROR\s*:\s*AXI_|ERROR:\s*\[XSIM')) {
+
+        $hasTbFail      = ($simTxt -match '\[FAIL\]|Fatal:|ERROR:\s*\[XSIM')
+        $hasMonErr      = ($simTxt -match '\[ERROR\]')
+        $xpcErrMatches  = [regex]::Matches($simTxt, 'BIT\(\s*(\d+)\)\s*:\s*ERROR\s*:\s*(AXI_[A-Z0-9_]+)')
+        $xpcErrCount    = $xpcErrMatches.Count
+        $xpcConfCount   = ([regex]::Matches($simTxt, '\[XPC_ERRATUM_CONFIRMED')).Count
+        $xpcPossCount   = ([regex]::Matches($simTxt, '\[XPC_ERRATUM_POSSIBLE')).Count
+        $xpcRealCount   = ([regex]::Matches($simTxt, '\[XPC_VERIFIED_REAL')).Count
+        $xpcCapCount    = ([regex]::Matches($simTxt, '\[XPC_CAPACITY_LIMIT')).Count
+
+        $allXpcAreL3809Bits = ($xpcErrCount -gt 0)
+        foreach ($m in $xpcErrMatches) {
+            $bitNum = [int]$m.Groups[1].Value
+            if (($bitNum -ne 21) -and ($bitNum -ne 22)) {
+                $allXpcAreL3809Bits = $false
+            }
+        }
+
+        $isKnownXpcErratumOnly = $allXpcAreL3809Bits -and ($xpcConfCount -gt 0) -and ($xpcRealCount -eq 0) -and (-not $hasMonErr)
+
+        if ($xpcErrCount -gt 0) {
+            Write-Host ""
+            Write-Host "--- [buskit_verif][Xilinx PC Triage Summary] ---"
+            if ($isKnownXpcErratumOnly) {
+                Write-Host "[WARN][XPC_KNOWN_ERRATUM] All $xpcErrCount Xilinx PC error(s) (BIT 21/22) matched Vivado axi_protocol_checker_v2_0_21 L3809 W-before-AW phantom WLastPush ($xpcConfCount confirmed trigger(s)) and BusKit protocol monitors reported 0 errors."
+                if ($AllowKnownXpcErrata -and (-not $hasTbFail)) {
+                    Write-Host "[INFO][XPC_KNOWN_ERRATUM] Accepted because -AllowKnownXpcErrata was specified and BusKit monitors/TB passed cleanly."
+                } elseif (-not $AllowKnownXpcErrata) {
+                    Write-Host "[INFO][XPC_KNOWN_ERRATUM] Still failing run by default so errata are never silently ignored; re-run with -AllowKnownXpcErrata (and/or MASK_KNOWN_ERRATA=1 on xilinx_pc_axi4) to accept."
+                }
+            } elseif ($xpcCapCount -gt 0) {
+                Write-Host "[WARN][XPC_CAPACITY_LIMIT] Xilinx PC CAM overflow ($xpcCapCount event(s)) detected - raise MAX_R_BURSTS/MAX_W_BURSTS on xilinx_pc_axi4/xilinx_pc_axil."
+            } elseif ($xpcPossCount -gt 0 -and $xpcRealCount -eq 0 -and (-not $hasMonErr)) {
+                Write-Host "[WARN][XPC_ERRATUM_POSSIBLE] Xilinx PC BIT(21/22) fired after W-before-AW traffic while BusKit monitors reported 0 errors; inspect $simLog."
+            } else {
+                Write-Host "[FAIL][XPC_VERIFIED_REAL] Genuine Xilinx PC protocol violation(s) detected (xpc_errs=$xpcErrCount, verified_real=$xpcRealCount, buskit_mon_err=$hasMonErr)."
+            }
+        }
+
+        $xpcFailsRun = ($xpcErrCount -gt 0) -and (-not ($AllowKnownXpcErrata -and $isKnownXpcErratumOnly))
+        if (($xsimRc -ne 0) -or $hasTbFail -or $hasMonErr -or $xpcFailsRun) {
             throw "xsim failed for $Top (SEED=$seed, rc=$xsimRc) - inspect $simLog"
         }
         $seedIdx++

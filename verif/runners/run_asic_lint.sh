@@ -16,6 +16,8 @@ LIB="${LIB:-$PDK_ROOT/libs.ref/sg13cmos5l_stdcell/lib/sg13cmos5l_stdcell_typ_1p2
 TOP=""
 PARAMS=""
 SWEEPS=()
+INCDIRS=()
+DEFINES=()
 WORK_DIR=""
 NO_SYNTH=0
 NO_VERILATOR=0
@@ -24,7 +26,7 @@ STRICT_WARNINGS=0
 FILES=()
 
 usage() {
-    echo "Usage: $0 [--top <module>] [--params \"-G P=V\"] [--sweep \"-G P=V\" ...] [--liberty <path.lib>] [--work dir] [--no-synth] [--no-verilator] [--scan-only] [--strict-warnings] --files <f1> [f2 ...]"
+    echo "Usage: $0 [--top <module>] [--params \"-G P=V\"] [--sweep \"-G P=V\" ...] [-I|--incdir <dir> ...] [-D|--define <M> ...] [-f|--filelist <file.f> ...] [--liberty <path.lib>] [--work dir] [--no-synth] [--no-verilator] [--scan-only] [--strict-warnings] --files <f1> [f2 ...]"
     exit 1
 }
 
@@ -33,13 +35,25 @@ while [[ $# -gt 0 ]]; do
         --top)             TOP="$2"; shift 2 ;;
         --params)          PARAMS="$2"; shift 2 ;;
         --sweep)           SWEEPS+=("$2"); shift 2 ;;
+        -I|--incdir)       INCDIRS+=("$2"); shift 2 ;;
+        -D|--define)       DEFINES+=("$2"); shift 2 ;;
+        -f|--filelist)
+            FL_PATH="$2"
+            [[ -f "$FL_PATH" ]] || { echo "Error: filelist not found: $FL_PATH"; exit 1; }
+            while IFS= read -r fl_line || [[ -n "$fl_line" ]]; do
+                fl_line="${fl_line%$'\r'}"
+                fl_trim="$(echo "$fl_line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+                [[ -z "$fl_trim" || "$fl_trim" == \#* || "$fl_trim" == //* ]] && continue
+                FILES+=("$fl_trim")
+            done < "$FL_PATH"
+            shift 2 ;;
         --liberty)         LIB="$2"; shift 2 ;;
         --work)            WORK_DIR="$2"; shift 2 ;;
         --no-synth)        NO_SYNTH=1; shift ;;
         --no-verilator)    NO_VERILATOR=1; shift ;;
         --scan-only)       SCAN_ONLY=1; shift ;;
         --strict-warnings) STRICT_WARNINGS=1; shift ;;
-        --files)           shift; while [[ $# -gt 0 && "$1" != --* ]]; do FILES+=("$1"); shift; done ;;
+        --files)           shift; while [[ $# -gt 0 && "$1" != --* && "$1" != -* ]]; do FILES+=("$1"); shift; done ;;
         -h|--help)         usage ;;
         *)                 echo "Unknown option: $1"; usage ;;
     esac
@@ -78,9 +92,34 @@ FPGA_ATTR_RE = re.compile(
     re.IGNORECASE,
 )
 REG_INIT_RE = re.compile(
-    r"^\s*(?:output\s+)?reg\s+(?:signed\s+)?(?:\[[^\]]*\]\s*)*[A-Za-z_]\w*(?:\s*\[[^\]]*\])*\s*="
+    r"^\s*(?:output\s+)?(?:reg|logic)\s+(?:signed\s+)?(?:\[[^\]]*\]\s*)*[A-Za-z_]\w*(?:\s*\[[^\]]*\])*\s*="
 )
 INITIAL_RE = re.compile(r"\binitial\b")
+TRANSLATE_OFF_RE = re.compile(
+    r"(?://|/\*)\s*(?:pragma|synopsys|synthesis)\s+translate_off\b",
+    re.IGNORECASE,
+)
+TRANSLATE_ON_RE = re.compile(
+    r"(?://|/\*)\s*(?:pragma|synopsys|synthesis)\s+translate_on\b",
+    re.IGNORECASE,
+)
+
+
+def blank_translate_off_regions(raw_text):
+    # Remove synthesis translate_off regions before stripping comments so pragma guards stay intact
+    out = []
+    in_off = False
+    for line in raw_text.splitlines():
+        if TRANSLATE_OFF_RE.search(line):
+            in_off = True
+            out.append("")
+            continue
+        if TRANSLATE_ON_RE.search(line):
+            in_off = False
+            out.append("")
+            continue
+        out.append("" if in_off else line)
+    return "\n".join(out) + ("\n" if raw_text.endswith("\n") else "")
 
 
 def strip_comments_preserve_lines(text):
@@ -145,6 +184,10 @@ def strip_comments_preserve_lines(text):
     return "".join(out)
 
 
+def is_sim_only_macro(macro):
+    return (macro in SIM_ONLY_IFDEF) or macro.startswith("SIM_")
+
+
 def filter_synth_lines(clean_text):
     # Track synthesis-off conditional compilation branches (`ifndef SYNTHESIS, `ifdef FORMAL, etc.)
     stack = []
@@ -159,7 +202,7 @@ def filter_synth_lines(clean_text):
 
         if m_ifdef:
             macro = m_ifdef.group(1)
-            if macro in SIM_ONLY_IFDEF:
+            if is_sim_only_macro(macro):
                 stack.append(("sim", True))
             elif macro == "SYNTHESIS":
                 stack.append(("synth", False))
@@ -171,7 +214,7 @@ def filter_synth_lines(clean_text):
             macro = m_ifndef.group(1)
             if macro == "SYNTHESIS":
                 stack.append(("sim", True))
-            elif macro in SIM_ONLY_IFDEF:
+            elif is_sim_only_macro(macro):
                 stack.append(("synth", False))
             else:
                 stack.append(("other", False))
@@ -181,7 +224,7 @@ def filter_synth_lines(clean_text):
             macro = m_elsif.group(1)
             if stack:
                 kind, _ = stack.pop()
-                if macro in SIM_ONLY_IFDEF:
+                if is_sim_only_macro(macro):
                     stack.append(("sim", True))
                 elif macro == "SYNTHESIS":
                     stack.append(("synth", False))
@@ -281,9 +324,12 @@ def audit_unused_params(clean_text, path, target_top):
         if not end_m:
             continue
         mod_text = clean_text[m.start() : m.end() + end_m.end()]
-        # Check optional #( ... ) parameter list immediately after module name
+        # Check optional SystemVerilog package import clauses and #( ... ) parameter list
         after_name = mod_text[len(m.group(0)) :]
-        hdr_m = re.match(r"\s*#\s*\(", after_name)
+        hdr_m = re.match(
+            r"(?:\s+import\s+[A-Za-z_]\w*::(?:\*|[A-Za-z_]\w*)\s*;)*\s*#\s*\(",
+            after_name,
+        )
         param_names = []
         if hdr_m:
             open_pos = len(m.group(0)) + hdr_m.end() - 1
@@ -314,7 +360,8 @@ for path in files:
         raw = f.read()
 
     clean = strip_comments_preserve_lines(raw)
-    synth_lines = filter_synth_lines(clean)
+    synth_clean = strip_comments_preserve_lines(blank_translate_off_regions(raw))
+    synth_lines = filter_synth_lines(synth_clean)
     bname = os.path.basename(path)
 
     file_reg_inits = []
@@ -399,6 +446,17 @@ if [[ ${#SWEEPS[@]} -eq 0 ]]; then
     SWEEPS=("$PARAMS")
 fi
 
+SLANG_EXTRA=()
+VERIL_EXTRA=()
+for inc in "${INCDIRS[@]}"; do
+    SLANG_EXTRA+=("-I" "$inc")
+    VERIL_EXTRA+=("-I$inc")
+done
+for def in "${DEFINES[@]}"; do
+    SLANG_EXTRA+=("-D" "$def")
+    VERIL_EXTRA+=("-D$def")
+done
+
 echo "=== [buskit_verif][ASIC-LINT 2/3] Yosys-Slang + Check + Verilator Structural Lint ($TOP, ${#SWEEPS[@]} corner(s)) ==="
 STAGE2_FAIL=0
 CORNER_IDX=0
@@ -411,12 +469,15 @@ for CUR_PARAMS in "${SWEEPS[@]}"; do
 
     set +e
     yosys -m slang -p "
-        read_slang --top $TOP $CUR_PARAMS ${FILES[*]};
+        read_slang --top $TOP -D SYNTHESIS ${SLANG_EXTRA[*]} $CUR_PARAMS ${FILES[*]};
         proc;
         check;
         prep -top $TOP -flatten;
-        scc -expect 0;
         select -assert-none t:\$dlatch t:\$adlatch t:\$dlatchsr;
+        opt;
+        techmap;
+        opt;
+        scc -expect 0;
     " >"$SLANG_LOG" 2>&1
     YOSYS_LINT_RC=$?
     set -e
@@ -464,10 +525,10 @@ for CUR_PARAMS in "${SWEEPS[@]}"; do
         fi
 
         set +e
-        verilator --lint-only -Wall -Wno-fatal \
+        verilator --lint-only -Wall -Wno-fatal -DSYNTHESIS \
             -Wno-DECLFILENAME -Wno-UNUSED -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
             -Wno-PINCONNECTEMPTY -Wno-SYNCASYNCNET -Wno-EOFNEWLINE -Wno-TIMESCALEMOD \
-            "${VERIL_PARAMS[@]}" --top-module "$TOP" "${FILES[@]}" >"$VERIL_LOG" 2>&1
+            "${VERIL_EXTRA[@]}" "${VERIL_PARAMS[@]}" --top-module "$TOP" "${FILES[@]}" >"$VERIL_LOG" 2>&1
         VERIL_RC=$?
         set -e
 
@@ -503,7 +564,7 @@ if [[ "$NO_SYNTH" -eq 0 ]]; then
     echo "=== [buskit_verif][ASIC-LINT 3/3] ihp-sg13cmos5l Structural Gate-Netlist Purity ($TOP) ==="
     set +e
     yosys -m slang -q -l "$SYNTH_LOG" -p "
-        read_slang --top $TOP $SYNTH_PARAMS ${FILES[*]};
+        read_slang --top $TOP -D SYNTHESIS ${SLANG_EXTRA[*]} $SYNTH_PARAMS ${FILES[*]};
         synth -nofsm -top $TOP;
         dfflibmap -liberty $LIB;
         abc -liberty $LIB;

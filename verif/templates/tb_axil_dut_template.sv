@@ -16,6 +16,7 @@
  ============================================================================== */
 
 `timescale 1ns / 1ps
+`default_nettype wire
 
 module tb_axil_dut_template;
     `include "axi_vip_funcs.svh"

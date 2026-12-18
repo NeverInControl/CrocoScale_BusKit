@@ -56,10 +56,12 @@ module f_axi4_props #(
     output logic [CNT_WIDTH-1:0]    wlast_pend_o,
     output logic [CNT_WIDTH-1:0]    ar_pend_o
 );
-    localparam int MAX_SIZE = $clog2(STRB_WIDTH);
+    localparam int MAX_SIZE       = $clog2(STRB_WIDTH);
+    localparam int RBEAT_CNT_W    = CNT_WIDTH + 8;
 
-    logic                 f_past_valid = 1'b0;
-    logic [CNT_WIDTH-1:0] aw_pend_q, wlast_pend_q, ar_pend_q;
+    logic                   f_past_valid = 1'b0;
+    logic [CNT_WIDTH-1:0]   aw_pend_q, wlast_pend_q, ar_pend_q;
+    logic [RBEAT_CNT_W-1:0] r_beats_pend_q;
 
     wire aw_hs    = awvalid && awready;
     wire w_hs     = wvalid  && wready;
@@ -69,9 +71,11 @@ module f_axi4_props #(
     wire r_hs     = rvalid  && rready;
     wire rlast_hs = r_hs    && rlast;
 
-    wire [CNT_WIDTH-1:0] aw_avail    = aw_pend_q    + (aw_hs    ? CNT_WIDTH'(1) : '0);
-    wire [CNT_WIDTH-1:0] wlast_avail = wlast_pend_q + (wlast_hs ? CNT_WIDTH'(1) : '0);
-    wire [CNT_WIDTH-1:0] ar_avail    = ar_pend_q    + (ar_hs    ? CNT_WIDTH'(1) : '0);
+    wire [CNT_WIDTH-1:0]   aw_avail      = aw_pend_q      + (aw_hs    ? CNT_WIDTH'(1) : '0);
+    wire [CNT_WIDTH-1:0]   wlast_avail   = wlast_pend_q   + (wlast_hs ? CNT_WIDTH'(1) : '0);
+    wire [CNT_WIDTH-1:0]   ar_avail      = ar_pend_q      + (ar_hs    ? CNT_WIDTH'(1) : '0);
+    wire [RBEAT_CNT_W-1:0] r_beats_add   = ar_hs ? ({{(RBEAT_CNT_W-8){1'b0}}, arlen} + RBEAT_CNT_W'(1)) : '0;
+    wire [RBEAT_CNT_W-1:0] r_beats_avail = r_beats_pend_q + r_beats_add;
 
     // AMBA §A3.4.1 geometry expressions
     wire [2:0]  aw_eff_sz = (awsize > 3'(MAX_SIZE)) ? 3'(MAX_SIZE) : awsize;
@@ -100,22 +104,31 @@ module f_axi4_props #(
         f_past_valid <= 1'b1;
 
         if (!rstn_i) begin
-            aw_pend_q    <= '0;
-            wlast_pend_q <= '0;
-            ar_pend_q    <= '0;
+            aw_pend_q      <= '0;
+            wlast_pend_q   <= '0;
+            ar_pend_q      <= '0;
+            r_beats_pend_q <= '0;
         end else begin
-            aw_pend_q    <= aw_avail    - (b_hs     ? CNT_WIDTH'(1) : '0);
-            wlast_pend_q <= wlast_avail - (b_hs     ? CNT_WIDTH'(1) : '0);
-            ar_pend_q    <= ar_avail    - (rlast_hs ? CNT_WIDTH'(1) : '0);
+            aw_pend_q      <= aw_avail      - (b_hs     ? CNT_WIDTH'(1)   : '0);
+            wlast_pend_q   <= wlast_avail   - (b_hs     ? CNT_WIDTH'(1)   : '0);
+            ar_pend_q      <= ar_avail      - (rlast_hs ? CNT_WIDTH'(1)   : '0);
+            r_beats_pend_q <= r_beats_avail - (r_hs     ? RBEAT_CNT_W'(1) : '0);
         end
 
         if (f_past_valid && !$past(rstn_i) && rstn_i) begin
-            if (!ASSUME_MASTER) begin
+            if (ASSUME_MASTER) begin
+                assume (!awvalid);
+                assume (!wvalid);
+                assume (!arvalid);
+            end else begin
                 assert (!awvalid);
                 assert (!wvalid);
                 assert (!arvalid);
             end
-            if (!ASSUME_SLAVE) begin
+            if (ASSUME_SLAVE) begin
+                assume (!bvalid);
+                assume (!rvalid);
+            end else begin
                 assert (!bvalid);
                 assert (!rvalid);
             end
@@ -191,8 +204,20 @@ module f_axi4_props #(
                 else              assert ((aw_pend_q != '0) && (wlast_pend_q != '0));
             end
             if (rvalid) begin
-                if (ASSUME_SLAVE) assume (ar_pend_q != '0);
-                else              assert (ar_pend_q != '0);
+                // Every in-flight read burst requires at least 1 remaining beat (its RLAST);
+                // non-RLAST beats cannot reduce remaining beats below remaining burst count,
+                // and a sole outstanding burst cannot assert RLAST before its final beat.
+                if (ASSUME_SLAVE) begin
+                    assume (ar_pend_q != '0);
+                    assume (r_beats_pend_q >= {{(RBEAT_CNT_W-CNT_WIDTH){1'b0}}, ar_pend_q});
+                    if (!rlast) assume (r_beats_pend_q > {{(RBEAT_CNT_W-CNT_WIDTH){1'b0}}, ar_pend_q});
+                    if (rlast && (ar_pend_q == CNT_WIDTH'(1))) assume (r_beats_pend_q == RBEAT_CNT_W'(1));
+                end else begin
+                    assert (ar_pend_q != '0);
+                    assert (r_beats_pend_q >= {{(RBEAT_CNT_W-CNT_WIDTH){1'b0}}, ar_pend_q});
+                    if (!rlast) assert (r_beats_pend_q > {{(RBEAT_CNT_W-CNT_WIDTH){1'b0}}, ar_pend_q});
+                    if (rlast && (ar_pend_q == CNT_WIDTH'(1))) assert (r_beats_pend_q == RBEAT_CNT_W'(1));
+                end
             end
         end
 
