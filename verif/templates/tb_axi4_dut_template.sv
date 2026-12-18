@@ -85,7 +85,7 @@ module tb_axi4_dut_template;
     // -------------------------------------------------------------------------
     // BFMs, Monitors, Scoreboard & Optional AMD/Xilinx 160-Rule Protocol Checker
     // -------------------------------------------------------------------------
-    axi4_master_bfm #(.AXI_ID_WIDTH(AXI_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W)) u_mst (
+    axi4_master_bfm #(.AXI_ID_WIDTH(AXI_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W), .IDLE_X_PAYLOAD(1'b1)) u_mst (
         .clk_i(clk), .rstn_i(rstn), .mode_i(m_mode),
         .m_axi_awid(us_awid), .m_axi_awaddr(us_awaddr), .m_axi_awlen(us_awlen), .m_axi_awsize(us_awsize),
         .m_axi_awburst(us_awburst), .m_axi_awlock(us_awlock), .m_axi_awcache(us_awcache), .m_axi_awprot(us_awprot),
@@ -99,7 +99,7 @@ module tb_axi4_dut_template;
         .m_axi_rvalid(us_rvalid), .m_axi_rready(us_rready)
     );
 
-    axi4_slave_bfm #(.AXI_ID_WIDTH(AXI_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W), .MEM_BYTES(MEM_BYTES)) u_slv (
+    axi4_slave_bfm #(.AXI_ID_WIDTH(AXI_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W), .MEM_BYTES(MEM_BYTES), .IDLE_X_PAYLOAD(1'b1)) u_slv (
         .clk_i(clk), .rstn_i(rstn), .mode_i(s_mode),
         .force_bresp_i(force_bresp), .force_rresp_i(force_rresp),
         .s_axi_awid(ds_awid), .s_axi_awaddr(ds_awaddr), .s_axi_awlen(ds_awlen), .s_axi_awsize(ds_awsize),
@@ -219,10 +219,10 @@ module tb_axi4_dut_template;
                     !((m == AXI_M_STRICT_SEQ) && ((s == AXI_S_CONJOINT) || (s == AXI_S_DATA_FIRST)))) begin
                     m_mode = m;
                     s_mode = s;
-                    addr   = (m * 5 + s) * 32'h20;
                     len    = 8'd3;
                     size   = 3'd2;
-                    burst  = 2'b01;
+                    burst  = ((m + s) % 3 == 0) ? 2'b10 : (((m + s) % 3 == 1) ? 2'b01 : 2'b00);
+                    addr   = (burst == 2'b10) ? (((m * 5 + s) * 32'h20) + 32'h0C) : ((m * 5 + s) * 32'h20);
                     id     = (m + s) & 4'hF;
 
                     u_mst.fill_tx_random(addr, len, size, burst, 1'b0);

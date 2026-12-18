@@ -7,6 +7,8 @@
      pkg/axi_vip_funcs.svh directly inside modules/testbenches.
 ============================================================================== */
 
+`timescale 1ns / 1ps
+
 `ifndef __ICARUS__
 package axi_vip_pkg;
     `include "axi_vip_funcs.svh"

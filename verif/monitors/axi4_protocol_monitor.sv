@@ -60,6 +60,19 @@ module axi4_protocol_monitor #(
     logic [DATA_WIDTH-1:0]   wdata_q, rdata_q;
     logic [STRB_WIDTH-1:0]   wstrb_q;
 
+    // Per-ID Outstanding Tables (depth 32, supports OOO crossbars & interleaved R beats)
+    logic                    b_pend_v  [0:31];
+    logic [AXI_ID_WIDTH-1:0] b_pend_id [0:31];
+    logic [31:0]             b_pend_seq[0:31];
+    logic [31:0]             b_seq_q;
+
+    logic                    r_pend_v   [0:31];
+    logic [AXI_ID_WIDTH-1:0] r_pend_id  [0:31];
+    logic [7:0]              r_pend_len [0:31];
+    logic [7:0]              r_pend_beat[0:31];
+    logic [31:0]             r_pend_seq [0:31];
+    logic [31:0]             r_seq_q;
+
     // Transaction Framing Queues (depth 32)
     logic [7:0]              aw_len_fifo [0:31];
     logic [4:0]              aw_wr_ptr_q, aw_rd_ptr_q;
@@ -76,6 +89,8 @@ module axi4_protocol_monitor #(
     logic [4:0]              ar_wr_ptr_q, ar_rd_ptr_q;
     logic [5:0]              ar_q_cnt_q;
     logic [7:0]              r_beat_cnt_q;
+    int                      pi, p_alloc, p_match;
+    logic [31:0]             p_best_seq;
 
     wire aw_hs    = awvalid && awready;
     wire w_hs     = wvalid  && wready;
@@ -114,6 +129,12 @@ module axi4_protocol_monitor #(
             b_wr_ptr_q        <= 5'd0; b_rd_ptr_q  <= 5'd0; early_wlast_cnt_q <= 6'd0;
             b_aw_pend_q       <= 16'd0; b_wlast_pend_q <= 16'd0;
             ar_wr_ptr_q       <= 5'd0; ar_rd_ptr_q <= 5'd0; ar_q_cnt_q <= 6'd0; r_beat_cnt_q <= 8'd0;
+            b_seq_q           <= 32'd0; r_seq_q <= 32'd0;
+            for (pi = 0; pi < 32; pi = pi + 1) begin
+                b_pend_v[pi]    <= 1'b0; b_pend_id[pi]  <= '0; b_pend_seq[pi]  <= 32'd0;
+                r_pend_v[pi]    <= 1'b0; r_pend_id[pi]  <= '0; r_pend_len[pi]  <= 8'd0;
+                r_pend_beat[pi] <= 8'd0; r_pend_seq[pi] <= 32'd0;
+            end
             err_count_o       <= 32'd0;
         end else if (!enable_i) begin
             aw_hold_q         <= 1'b0; w_hold_q <= 1'b0; b_hold_q <= 1'b0;
@@ -122,6 +143,11 @@ module axi4_protocol_monitor #(
             b_wr_ptr_q        <= 5'd0; b_rd_ptr_q  <= 5'd0; early_wlast_cnt_q <= 6'd0;
             b_aw_pend_q       <= 16'd0; b_wlast_pend_q <= 16'd0;
             ar_wr_ptr_q       <= 5'd0; ar_rd_ptr_q <= 5'd0; ar_q_cnt_q <= 6'd0; r_beat_cnt_q <= 8'd0;
+            b_seq_q           <= 32'd0; r_seq_q <= 32'd0;
+            for (pi = 0; pi < 32; pi = pi + 1) begin
+                b_pend_v[pi]    <= 1'b0;
+                r_pend_v[pi]    <= 1'b0;
+            end
         end else begin
             // 4-State Control & Qualified Payload X/Z Checks
             if ((^{awvalid, awready, wvalid, wready, bvalid, bready, arvalid, arready, rvalid, rready}) === 1'bx) begin
@@ -255,54 +281,139 @@ module axi4_protocol_monitor #(
                                + ((wlast_hs && (aw_q_cnt_q == 6'd0) && !aw_hs) ? 6'd1 : 6'd0)
                                - ((aw_hs && (early_wlast_cnt_q != 6'd0)) ? 6'd1 : 6'd0);
 
-            // B Ordering & Optional In-Order BID Check (Overflow-Free Pending Counters)
+            // B Ordering & In-Order / Per-ID BID Verification (Overflow-Free Pending Counters)
+            if (aw_hs && !CHECK_IN_ORDER_ID) begin
+                p_alloc = -1;
+                for (pi = 0; pi < 32; pi = pi + 1) begin
+                    if (!b_pend_v[pi] && (p_alloc == -1)) p_alloc = pi;
+                end
+                if (p_alloc != -1) begin
+                    b_pend_v[p_alloc]   <= 1'b1;
+                    b_pend_id[p_alloc]  <= awid;
+                    b_pend_seq[p_alloc] <= b_seq_q;
+                    b_seq_q             <= b_seq_q + 32'd1;
+                end
+            end
             if (bvalid && ((b_aw_avail == 16'd0) || (b_wlast_avail == 16'd0))) begin
                 $display("[ERROR][AXI4_MON @ %0t] Premature/unsolicited BVALID (aw_pend=%0d wl_pend=%0d)",
                          $time, b_aw_avail, b_wlast_avail);
                 err_count_o <= err_count_o + 32'd1;
             end
             if (b_hs) begin
-                if (CHECK_IN_ORDER_ID && (bid !== b_id_fifo[b_rd_ptr_q])) begin
-                    $display("[ERROR][AXI4_MON @ %0t] BID mismatch: got %h expected %h",
-                             $time, bid, b_id_fifo[b_rd_ptr_q]);
-                    err_count_o <= err_count_o + 32'd1;
+                if (CHECK_IN_ORDER_ID) begin
+                    if (bid !== b_id_fifo[b_rd_ptr_q]) begin
+                        $display("[ERROR][AXI4_MON @ %0t] BID mismatch: got %h expected %h",
+                                 $time, bid, b_id_fifo[b_rd_ptr_q]);
+                        err_count_o <= err_count_o + 32'd1;
+                    end
+                end else begin
+                    p_match    = -1;
+                    p_best_seq = 32'hFFFF_FFFF;
+                    for (pi = 0; pi < 32; pi = pi + 1) begin
+                        if (b_pend_v[pi] && (b_pend_id[pi] === bid) && (b_pend_seq[pi] <= p_best_seq)) begin
+                            p_best_seq = b_pend_seq[pi];
+                            p_match    = pi;
+                        end
+                    end
+                    if (p_match != -1) begin
+                        b_pend_v[p_match] <= 1'b0;
+                    end else if (aw_hs && (awid === bid)) begin
+                        // Same-cycle 0-latency B completion for newly accepted AW
+                        if (p_alloc != -1) b_pend_v[p_alloc] <= 1'b0;
+                    end else begin
+                        $display("[ERROR][AXI4_MON @ %0t] Unsolicited/unknown BID %h (no outstanding AW with this ID)",
+                                 $time, bid);
+                        err_count_o <= err_count_o + 32'd1;
+                    end
                 end
                 b_rd_ptr_q <= b_rd_ptr_q + 5'd1;
             end
             b_aw_pend_q    <= b_aw_avail    - (b_hs ? 16'd1 : 16'd0);
             b_wlast_pend_q <= b_wlast_avail - (b_hs ? 16'd1 : 16'd0);
 
-            // AR Queue, RLAST Framing, & Optional In-Order RID Check
+            // AR Queue, Per-ID Interleave-Safe RLAST Framing, & RID Verification
             if (ar_hs) begin
                 ar_len_fifo[ar_wr_ptr_q] <= arlen;
                 ar_id_fifo[ar_wr_ptr_q]  <= arid;
                 ar_wr_ptr_q              <= ar_wr_ptr_q + 5'd1;
+                if (!CHECK_IN_ORDER_ID) begin
+                    p_alloc = -1;
+                    for (pi = 0; pi < 32; pi = pi + 1) begin
+                        if (!r_pend_v[pi] && (p_alloc == -1)) p_alloc = pi;
+                    end
+                    if (p_alloc != -1) begin
+                        r_pend_v[p_alloc]    <= 1'b1;
+                        r_pend_id[p_alloc]   <= arid;
+                        r_pend_len[p_alloc]  <= arlen;
+                        r_pend_beat[p_alloc] <= 8'd0;
+                        r_pend_seq[p_alloc]  <= r_seq_q;
+                        r_seq_q              <= r_seq_q + 32'd1;
+                    end
+                end
             end
             if (rvalid && (ar_q_cnt_q == 6'd0) && !ar_hs) begin
                 $display("[ERROR][AXI4_MON @ %0t] Unsolicited RVALID with 0 outstanding ARs", $time);
                 err_count_o <= err_count_o + 32'd1;
             end
             if (r_hs) begin
-                if (ar_q_cnt_q != 6'd0) begin
-                    if (rlast !== (r_beat_cnt_q == ar_len_fifo[ar_rd_ptr_q])) begin
-                        $display("[ERROR][AXI4_MON @ %0t] RLAST mismatch: beat=%0d exp_len=%0d rlast=%b",
-                                 $time, r_beat_cnt_q, ar_len_fifo[ar_rd_ptr_q], rlast);
-                        err_count_o <= err_count_o + 32'd1;
+                if (CHECK_IN_ORDER_ID) begin
+                    if (ar_q_cnt_q != 6'd0) begin
+                        if (rlast !== (r_beat_cnt_q == ar_len_fifo[ar_rd_ptr_q])) begin
+                            $display("[ERROR][AXI4_MON @ %0t] RLAST mismatch: beat=%0d exp_len=%0d rlast=%b",
+                                     $time, r_beat_cnt_q, ar_len_fifo[ar_rd_ptr_q], rlast);
+                            err_count_o <= err_count_o + 32'd1;
+                        end
+                        if (rid !== ar_id_fifo[ar_rd_ptr_q]) begin
+                            $display("[ERROR][AXI4_MON @ %0t] RID mismatch: got %h expected %h",
+                                     $time, rid, ar_id_fifo[ar_rd_ptr_q]);
+                            err_count_o <= err_count_o + 32'd1;
+                        end
                     end
-                    if (CHECK_IN_ORDER_ID && (rid !== ar_id_fifo[ar_rd_ptr_q])) begin
-                        $display("[ERROR][AXI4_MON @ %0t] RID mismatch: got %h expected %h",
-                                 $time, rid, ar_id_fifo[ar_rd_ptr_q]);
-                        err_count_o <= err_count_o + 32'd1;
+                    if (rlast) begin
+                        r_beat_cnt_q <= 8'd0;
+                        if (ar_q_cnt_q != 6'd0) ar_rd_ptr_q <= ar_rd_ptr_q + 5'd1;
+                    end else begin
+                        r_beat_cnt_q <= r_beat_cnt_q + 8'd1;
                     end
-                end
-                if (rlast) begin
-                    r_beat_cnt_q <= 8'd0;
-                    if (ar_q_cnt_q != 6'd0) ar_rd_ptr_q <= ar_rd_ptr_q + 5'd1;
                 end else begin
-                    r_beat_cnt_q <= r_beat_cnt_q + 8'd1;
+                    p_match    = -1;
+                    p_best_seq = 32'hFFFF_FFFF;
+                    for (pi = 0; pi < 32; pi = pi + 1) begin
+                        if (r_pend_v[pi] && (r_pend_id[pi] === rid) && (r_pend_seq[pi] <= p_best_seq)) begin
+                            p_best_seq = r_pend_seq[pi];
+                            p_match    = pi;
+                        end
+                    end
+                    if (p_match != -1) begin
+                        if (rlast !== (r_pend_beat[p_match] == r_pend_len[p_match])) begin
+                            $display("[ERROR][AXI4_MON @ %0t] Per-ID RLAST mismatch (RID=%h): beat=%0d exp_len=%0d rlast=%b",
+                                     $time, rid, r_pend_beat[p_match], r_pend_len[p_match], rlast);
+                            err_count_o <= err_count_o + 32'd1;
+                        end
+                        if (rlast) begin
+                            r_pend_v[p_match] <= 1'b0;
+                        end else begin
+                            r_pend_beat[p_match] <= r_pend_beat[p_match] + 8'd1;
+                        end
+                    end else if (ar_hs && (arid === rid)) begin
+                        if (rlast !== (8'd0 == arlen)) begin
+                            $display("[ERROR][AXI4_MON @ %0t] Same-cycle RLAST mismatch (RID=%h): exp_len=%0d rlast=%b",
+                                     $time, rid, arlen, rlast);
+                            err_count_o <= err_count_o + 32'd1;
+                        end
+                        if (p_alloc != -1) begin
+                            if (rlast) r_pend_v[p_alloc]    <= 1'b0;
+                            else       r_pend_beat[p_alloc] <= 8'd1;
+                        end
+                    end else begin
+                        $display("[ERROR][AXI4_MON @ %0t] Unsolicited/unknown RID %h (no outstanding AR with this ID)",
+                                 $time, rid);
+                        err_count_o <= err_count_o + 32'd1;
+                    end
+                    if (rlast && (ar_q_cnt_q != 6'd0)) ar_rd_ptr_q <= ar_rd_ptr_q + 5'd1;
                 end
             end
-            ar_q_cnt_q <= ar_q_cnt_q + (ar_hs ? 6'd1 : 6'd0) - ((rlast_hs && (ar_q_cnt_q != 6'd0)) ? 6'd1 : 6'd0);
+            ar_q_cnt_q <= ar_q_cnt_q + (ar_hs ? 6'd1 : 6'd0) - ((rlast_hs && ((ar_q_cnt_q != 6'd0) || ar_hs)) ? 6'd1 : 6'd0);
 
             // Capture Next-Cycle Hold Latches
             aw_hold_q <= awvalid && !awready;

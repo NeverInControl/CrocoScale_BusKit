@@ -17,11 +17,12 @@
 `timescale 1ns / 1ps
 
 module axi4_master_bfm #(
-    parameter int AXI_ID_WIDTH = 4,
-    parameter int ADDR_WIDTH   = 32,
-    parameter int DATA_WIDTH   = 32,
-    parameter int STRB_WIDTH   = (DATA_WIDTH / 8),
-    parameter int WATCH_CYCS   = 2000
+    parameter int AXI_ID_WIDTH   = 4,
+    parameter int ADDR_WIDTH     = 32,
+    parameter int DATA_WIDTH     = 32,
+    parameter int STRB_WIDTH     = (DATA_WIDTH / 8),
+    parameter int WATCH_CYCS     = 2000,
+    parameter bit IDLE_X_PAYLOAD = 1'b0
 )(
     input  logic                    clk_i,
     input  logic                    rstn_i,
@@ -75,20 +76,84 @@ module axi4_master_bfm #(
     logic [DATA_WIDTH-1:0] rx_rdata [0:255];
     logic [1:0]            rx_rresp [0:255];
     logic [31:0]           rng_w_q, rng_r_q;
+    logic                  idle_x_en_q;
+    logic                  xstorm_q;
+
+    logic [AXI_ID_WIDTH-1:0] awid_r, arid_r;
+    logic [ADDR_WIDTH-1:0]   awaddr_r, araddr_r;
+    logic [7:0]              awlen_r, arlen_r;
+    logic [2:0]              awsize_r, awprot_r, arsize_r, arprot_r;
+    logic [1:0]              awburst_r, arburst_r;
+    logic                    awlock_r, arlock_r;
+    logic [3:0]              awcache_r, arcache_r;
+    logic                    awvalid_r, arvalid_r;
+    logic [DATA_WIDTH-1:0]   wdata_r;
+    logic [STRB_WIDTH-1:0]   wstrb_r;
+    logic                    wlast_r, wvalid_r, bready_r, rready_r;
+
+    always @* begin
+        if (xstorm_q) begin
+            m_axi_awid    = {AXI_ID_WIDTH{1'bx}}; m_axi_awaddr  = {ADDR_WIDTH{1'bx}};
+            m_axi_awlen   = 8'hxx; m_axi_awsize = 3'bxxx; m_axi_awburst = 2'bxx;
+            m_axi_awlock  = 1'bx;  m_axi_awcache = 4'hx;  m_axi_awprot  = 3'bxxx;
+            m_axi_awvalid = 1'bx;
+            m_axi_wdata   = {DATA_WIDTH{1'bx}}; m_axi_wstrb = {STRB_WIDTH{1'bx}};
+            m_axi_wlast   = 1'bx; m_axi_wvalid = 1'bx; m_axi_bready = 1'bx;
+            m_axi_arid    = {AXI_ID_WIDTH{1'bx}}; m_axi_araddr  = {ADDR_WIDTH{1'bx}};
+            m_axi_arlen   = 8'hxx; m_axi_arsize = 3'bxxx; m_axi_arburst = 2'bxx;
+            m_axi_arlock  = 1'bx;  m_axi_arcache = 4'hx;  m_axi_arprot  = 3'bxxx;
+            m_axi_arvalid = 1'bx;  m_axi_rready  = 1'bx;
+        end else begin
+            m_axi_awvalid = awvalid_r;
+            m_axi_awid    = (!awvalid_r && idle_x_en_q) ? {AXI_ID_WIDTH{1'bx}} : awid_r;
+            m_axi_awaddr  = (!awvalid_r && idle_x_en_q) ? {ADDR_WIDTH{1'bx}}   : awaddr_r;
+            m_axi_awlen   = (!awvalid_r && idle_x_en_q) ? 8'hxx                : awlen_r;
+            m_axi_awsize  = (!awvalid_r && idle_x_en_q) ? 3'bxxx               : awsize_r;
+            m_axi_awburst = (!awvalid_r && idle_x_en_q) ? 2'bxx                : awburst_r;
+            m_axi_awlock  = (!awvalid_r && idle_x_en_q) ? 1'bx                 : awlock_r;
+            m_axi_awcache = (!awvalid_r && idle_x_en_q) ? 4'hx                 : awcache_r;
+            m_axi_awprot  = (!awvalid_r && idle_x_en_q) ? 3'bxxx               : awprot_r;
+
+            m_axi_wvalid  = wvalid_r;
+            m_axi_wdata   = (!wvalid_r  && idle_x_en_q) ? {DATA_WIDTH{1'bx}}   : wdata_r;
+            m_axi_wstrb   = (!wvalid_r  && idle_x_en_q) ? {STRB_WIDTH{1'bx}}   : wstrb_r;
+            m_axi_wlast   = (!wvalid_r  && idle_x_en_q) ? 1'bx                 : wlast_r;
+            m_axi_bready  = bready_r;
+
+            m_axi_arvalid = arvalid_r;
+            m_axi_arid    = (!arvalid_r && idle_x_en_q) ? {AXI_ID_WIDTH{1'bx}} : arid_r;
+            m_axi_araddr  = (!arvalid_r && idle_x_en_q) ? {ADDR_WIDTH{1'bx}}   : araddr_r;
+            m_axi_arlen   = (!arvalid_r && idle_x_en_q) ? 8'hxx                : arlen_r;
+            m_axi_arsize  = (!arvalid_r && idle_x_en_q) ? 3'bxxx               : arsize_r;
+            m_axi_arburst = (!arvalid_r && idle_x_en_q) ? 2'bxx                : arburst_r;
+            m_axi_arlock  = (!arvalid_r && idle_x_en_q) ? 1'bx                 : arlock_r;
+            m_axi_arcache = (!arvalid_r && idle_x_en_q) ? 4'hx                 : arcache_r;
+            m_axi_arprot  = (!arvalid_r && idle_x_en_q) ? 3'bxxx               : arprot_r;
+            m_axi_rready  = rready_r;
+        end
+    end
 
     initial begin
-        rng_w_q       = 32'hA400_0001;
-        rng_r_q       = 32'hA400_0002;
-        m_axi_awid    = '0; m_axi_awaddr  = '0; m_axi_awlen   = 8'd0;
-        m_axi_awsize  = 3'd2; m_axi_awburst = 2'b01; m_axi_awlock = 1'b0;
-        m_axi_awcache = 4'd0; m_axi_awprot  = 3'd0;  m_axi_awvalid = 1'b0;
-        m_axi_wdata   = '0; m_axi_wstrb   = {STRB_WIDTH{1'b1}};
-        m_axi_wlast   = 1'b0; m_axi_wvalid = 1'b0; m_axi_bready = 1'b0;
-        m_axi_arid    = '0; m_axi_araddr  = '0; m_axi_arlen   = 8'd0;
-        m_axi_arsize  = 3'd2; m_axi_arburst = 2'b01; m_axi_arlock = 1'b0;
-        m_axi_arcache = 4'd0; m_axi_arprot  = 3'd0;  m_axi_arvalid = 1'b0;
-        m_axi_rready  = 1'b0;
+        rng_w_q     = 32'hA400_0001;
+        rng_r_q     = 32'hA400_0002;
+        idle_x_en_q = IDLE_X_PAYLOAD;
+        xstorm_q    = 1'b0;
+        awid_r      = '0; awaddr_r  = '0; awlen_r   = 8'd0;
+        awsize_r    = 3'd2; awburst_r = 2'b01; awlock_r = 1'b0;
+        awcache_r   = 4'd0; awprot_r  = 3'd0;  awvalid_r = 1'b0;
+        wdata_r     = '0; wstrb_r   = {STRB_WIDTH{1'b1}};
+        wlast_r     = 1'b0; wvalid_r = 1'b0; bready_r = 1'b0;
+        arid_r      = '0; araddr_r  = '0; arlen_r   = 8'd0;
+        arsize_r    = 3'd2; arburst_r = 2'b01; arlock_r = 1'b0;
+        arcache_r   = 4'd0; arprot_r  = 3'd0;  arvalid_r = 1'b0;
+        rready_r    = 1'b0;
     end
+
+    task automatic set_idle_x(input logic en);
+        begin
+            idle_x_en_q = en;
+        end
+    endtask
 
     task automatic set_seeds(input logic [31:0] seed_w, input logic [31:0] seed_r);
         begin
@@ -118,30 +183,22 @@ module axi4_master_bfm #(
 
     task automatic quiesce();
         begin
-            m_axi_awvalid <= 1'b0; m_axi_wvalid  <= 1'b0; m_axi_bready  <= 1'b0;
-            m_axi_arvalid <= 1'b0; m_axi_rready  <= 1'b0;
-            m_axi_awid    <= '0;   m_axi_awaddr  <= '0;   m_axi_awlen   <= 8'd0;
-            m_axi_awsize  <= 3'd2; m_axi_awburst <= 2'b01; m_axi_awlock <= 1'b0;
-            m_axi_awcache <= 4'd0; m_axi_awprot  <= 3'd0;
-            m_axi_wdata   <= '0;   m_axi_wstrb   <= {STRB_WIDTH{1'b1}}; m_axi_wlast <= 1'b0;
-            m_axi_arid    <= '0;   m_axi_araddr  <= '0;   m_axi_arlen   <= 8'd0;
-            m_axi_arsize  <= 3'd2; m_axi_arburst <= 2'b01; m_axi_arlock <= 1'b0;
-            m_axi_arcache <= 4'd0; m_axi_arprot  <= 3'd0;
+            xstorm_q  <= 1'b0;
+            awvalid_r <= 1'b0; wvalid_r  <= 1'b0; bready_r  <= 1'b0;
+            arvalid_r <= 1'b0; rready_r  <= 1'b0;
+            awid_r    <= '0;   awaddr_r  <= '0;   awlen_r   <= 8'd0;
+            awsize_r  <= 3'd2; awburst_r <= 2'b01; awlock_r <= 1'b0;
+            awcache_r <= 4'd0; awprot_r  <= 3'd0;
+            wdata_r   <= '0;   wstrb_r   <= {STRB_WIDTH{1'b1}}; wlast_r <= 1'b0;
+            arid_r    <= '0;   araddr_r  <= '0;   arlen_r   <= 8'd0;
+            arsize_r  <= 3'd2; arburst_r <= 2'b01; arlock_r <= 1'b0;
+            arcache_r <= 4'd0; arprot_r  <= 3'd0;
         end
     endtask
 
     task automatic drive_xstorm();
         begin
-            m_axi_awid    <= {AXI_ID_WIDTH{1'bx}}; m_axi_awaddr  <= {ADDR_WIDTH{1'bx}};
-            m_axi_awlen   <= 8'hxx; m_axi_awsize <= 3'bxxx; m_axi_awburst <= 2'bxx;
-            m_axi_awlock  <= 1'bx;  m_axi_awcache <= 4'hx;  m_axi_awprot  <= 3'bxxx;
-            m_axi_awvalid <= 1'bx;
-            m_axi_wdata   <= {DATA_WIDTH{1'bx}}; m_axi_wstrb <= {STRB_WIDTH{1'bx}};
-            m_axi_wlast   <= 1'bx; m_axi_wvalid <= 1'bx; m_axi_bready <= 1'bx;
-            m_axi_arid    <= {AXI_ID_WIDTH{1'bx}}; m_axi_araddr  <= {ADDR_WIDTH{1'bx}};
-            m_axi_arlen   <= 8'hxx; m_axi_arsize <= 3'bxxx; m_axi_arburst <= 2'bxx;
-            m_axi_arlock  <= 1'bx;  m_axi_arcache <= 4'hx;  m_axi_arprot  <= 3'bxxx;
-            m_axi_arvalid <= 1'bx;  m_axi_rready  <= 1'bx;
+            xstorm_q <= 1'b1;
         end
     endtask
 
@@ -192,81 +249,82 @@ module axi4_master_bfm #(
             bresp_got = 2'b00;
             ok        = 1'b0;
 
-            m_axi_awid    <= id;    m_axi_awaddr  <= addr;  m_axi_awlen   <= len;
-            m_axi_awsize  <= size;  m_axi_awburst <= burst; m_axi_awlock  <= 1'b0;
-            m_axi_awcache <= 4'd0;  m_axi_awprot  <= prot;
-            m_axi_wdata   <= tx_wdata[0];
-            m_axi_wstrb   <= tx_wstrb[0];
-            m_axi_wlast   <= (n_beats == 1);
-            m_axi_bready  <= (m == AXI_M_EARLY_READY) ? 1'b1 : 1'b0;
+            xstorm_q  <= 1'b0;
+            awid_r    <= id;    awaddr_r  <= addr;  awlen_r   <= len;
+            awsize_r  <= size;  awburst_r <= burst; awlock_r  <= 1'b0;
+            awcache_r <= 4'd0;  awprot_r  <= prot;
+            wdata_r   <= tx_wdata[0];
+            wstrb_r   <= tx_wstrb[0];
+            wlast_r   <= (n_beats == 1);
+            bready_r  <= (m == AXI_M_EARLY_READY) ? 1'b1 : 1'b0;
 
             if (m == AXI_M_STRICT_SEQ) begin
-                m_axi_awvalid <= 1'b1; m_axi_wvalid <= 1'b0;
+                awvalid_r <= 1'b1; wvalid_r <= 1'b0;
             end else if (m == AXI_M_DATA_FIRST) begin
-                m_axi_awvalid <= 1'b0; m_axi_wvalid <= 1'b1;
+                awvalid_r <= 1'b0; wvalid_r <= 1'b1;
             end else if (m == AXI_M_RANDOM) begin
                 rng_w_q = axi_vip_prng(rng_w_q);
                 w_first = (rng_w_q[2:0] == 3'b000);
-                m_axi_awvalid <= !w_first;
-                m_axi_wvalid  <= 1'b1;
+                awvalid_r <= !w_first;
+                wvalid_r  <= 1'b1;
             end else begin
-                m_axi_awvalid <= 1'b1; m_axi_wvalid <= 1'b1;
+                awvalid_r <= 1'b1; wvalid_r <= 1'b1;
             end
 
             cyc = 0;
             while ((!(aw_done && (b_idx == n_beats))) && (cyc < WATCH_CYCS)) begin
                 if (m == AXI_M_RANDOM) begin
                     rng_w_q = axi_vip_prng(rng_w_q);
-                    if (!aw_done && !m_axi_awvalid && (rng_w_q[1:0] != 2'b00)) m_axi_awvalid <= 1'b1;
-                    if ((b_idx < n_beats) && !m_axi_wvalid && (rng_w_q[3:2] != 2'b00)) m_axi_wvalid <= 1'b1;
-                    m_axi_bready <= (rng_w_q[5:4] != 2'b00);
+                    if (!aw_done && !awvalid_r && (rng_w_q[1:0] != 2'b00)) awvalid_r <= 1'b1;
+                    if ((b_idx < n_beats) && !wvalid_r && (rng_w_q[3:2] != 2'b00)) wvalid_r <= 1'b1;
+                    bready_r <= (rng_w_q[5:4] != 2'b00);
                 end
                 @(posedge clk_i);
                 if (m_axi_awvalid && m_axi_awready) begin
-                    aw_done       = 1'b1;
-                    m_axi_awvalid <= 1'b0;
+                    aw_done   = 1'b1;
+                    awvalid_r <= 1'b0;
                 end
                 if (m_axi_wvalid && m_axi_wready) begin
                     b_idx = b_idx + 1;
                     if (b_idx == n_beats) begin
-                        m_axi_wvalid <= 1'b0;
+                        wvalid_r <= 1'b0;
                     end else begin
-                        m_axi_wdata <= tx_wdata[b_idx];
-                        m_axi_wstrb <= tx_wstrb[b_idx];
-                        m_axi_wlast <= (b_idx == (n_beats - 1));
+                        wdata_r <= tx_wdata[b_idx];
+                        wstrb_r <= tx_wstrb[b_idx];
+                        wlast_r <= (b_idx == (n_beats - 1));
                         if (m == AXI_M_RANDOM) begin
                             rng_w_q = axi_vip_prng(rng_w_q);
-                            m_axi_wvalid <= (rng_w_q[7:6] != 2'b00);
+                            wvalid_r <= (rng_w_q[7:6] != 2'b00);
                         end else begin
-                            m_axi_wvalid <= 1'b1;
+                            wvalid_r <= 1'b1;
                         end
                     end
                 end else if ((m == AXI_M_STRICT_SEQ) && aw_done && (b_idx < n_beats)) begin
-                    m_axi_wvalid <= 1'b1;
+                    wvalid_r <= 1'b1;
                 end
-                if ((m == AXI_M_DATA_FIRST) && !aw_done) m_axi_awvalid <= 1'b1;
+                if ((m == AXI_M_DATA_FIRST) && !aw_done) awvalid_r <= 1'b1;
 
                 if (m_axi_bvalid && m_axi_bready) begin
-                    bid_got      = m_axi_bid;
-                    bresp_got    = m_axi_bresp;
-                    b_done       = 1'b1;
-                    m_axi_bready <= 1'b0;
+                    bid_got   = m_axi_bid;
+                    bresp_got = m_axi_bresp;
+                    b_done    = 1'b1;
+                    bready_r  <= 1'b0;
                 end
                 cyc = cyc + 1;
             end
 
             if (!(aw_done && (b_idx == n_beats))) begin
-                m_axi_awvalid <= 1'b0; m_axi_wvalid <= 1'b0; m_axi_bready <= 1'b0;
+                awvalid_r <= 1'b0; wvalid_r <= 1'b0; bready_r <= 1'b0;
                 ok = 1'b0;
             end else begin
                 if (!b_done) begin
                     if (m == AXI_M_LATE_READY) repeat (3) @(posedge clk_i);
-                    if (m != AXI_M_RANDOM) m_axi_bready <= 1'b1;
+                    if (m != AXI_M_RANDOM) bready_r <= 1'b1;
                     cyc = 0;
                     while (!b_done && (cyc < WATCH_CYCS)) begin
                         if (m == AXI_M_RANDOM) begin
                             rng_w_q = axi_vip_prng(rng_w_q);
-                            m_axi_bready <= (rng_w_q[1:0] != 2'b00);
+                            bready_r <= (rng_w_q[1:0] != 2'b00);
                         end
                         @(posedge clk_i);
                         if (m_axi_bvalid && m_axi_bready) begin
@@ -276,7 +334,7 @@ module axi4_master_bfm #(
                         end
                         cyc = cyc + 1;
                     end
-                    m_axi_bready <= 1'b0;
+                    bready_r <= 1'b0;
                 end
                 ok = b_done;
             end
@@ -304,17 +362,18 @@ module axi4_master_bfm #(
             id_last_ok = 1'b1;
             ok         = 1'b0;
 
-            m_axi_arid    <= id;    m_axi_araddr  <= addr;  m_axi_arlen   <= len;
-            m_axi_arsize  <= size;  m_axi_arburst <= burst; m_axi_arlock  <= 1'b0;
-            m_axi_arcache <= 4'd0;  m_axi_arprot  <= prot;  m_axi_arvalid <= 1'b1;
-            m_axi_rready  <= (m == AXI_M_EARLY_READY) ? 1'b1 : 1'b0;
+            xstorm_q  <= 1'b0;
+            arid_r    <= id;    araddr_r  <= addr;  arlen_r   <= len;
+            arsize_r  <= size;  arburst_r <= burst; arlock_r  <= 1'b0;
+            arcache_r <= 4'd0;  arprot_r  <= prot;  arvalid_r <= 1'b1;
+            rready_r  <= (m == AXI_M_EARLY_READY) ? 1'b1 : 1'b0;
 
             cyc = 0;
             while (!ar_done && (cyc < WATCH_CYCS)) begin
                 @(posedge clk_i);
                 if (m_axi_arvalid && m_axi_arready) begin
-                    ar_done       = 1'b1;
-                    m_axi_arvalid <= 1'b0;
+                    ar_done   = 1'b1;
+                    arvalid_r <= 1'b0;
                 end
                 if (m_axi_rvalid && m_axi_rready && (b_got < n_beats)) begin
                     rx_rdata[b_got] = m_axi_rdata;
@@ -326,17 +385,17 @@ module axi4_master_bfm #(
             end
 
             if (!ar_done) begin
-                m_axi_arvalid <= 1'b0; m_axi_rready <= 1'b0;
+                arvalid_r <= 1'b0; rready_r <= 1'b0;
                 ok = 1'b0;
             end else begin
                 if (b_got < n_beats) begin
                     if (m == AXI_M_LATE_READY) repeat (3) @(posedge clk_i);
-                    if (m != AXI_M_RANDOM) m_axi_rready <= 1'b1;
+                    if (m != AXI_M_RANDOM) rready_r <= 1'b1;
                     cyc = 0;
                     while ((b_got < n_beats) && (cyc < WATCH_CYCS)) begin
                         if (m == AXI_M_RANDOM) begin
                             rng_r_q = axi_vip_prng(rng_r_q);
-                            m_axi_rready <= (rng_r_q[1:0] != 2'b00);
+                            rready_r <= (rng_r_q[1:0] != 2'b00);
                         end
                         @(posedge clk_i);
                         if (m_axi_rvalid && m_axi_rready) begin
@@ -347,7 +406,7 @@ module axi4_master_bfm #(
                         end
                         cyc = cyc + 1;
                     end
-                    m_axi_rready <= 1'b0;
+                    rready_r <= 1'b0;
                 end
                 ok = (b_got == n_beats);
             end
@@ -371,42 +430,43 @@ module axi4_master_bfm #(
             b_sent  = 0;
             aw_done = 1'b0;
 
-            m_axi_awid    <= id;    m_axi_awaddr  <= addr;  m_axi_awlen   <= len;
-            m_axi_awsize  <= size;  m_axi_awburst <= burst; m_axi_awlock  <= 1'b0;
-            m_axi_awcache <= 4'd0;  m_axi_awprot  <= 3'd0;
-            m_axi_wdata   <= tx_wdata[0];
-            m_axi_wstrb   <= tx_wstrb[0];
-            m_axi_wlast   <= (n_beats == 1);
-            m_axi_bready  <= (m == AXI_M_EARLY_READY) ? 1'b1 : 1'b0;
+            xstorm_q  <= 1'b0;
+            awid_r    <= id;    awaddr_r  <= addr;  awlen_r   <= len;
+            awsize_r  <= size;  awburst_r <= burst; awlock_r  <= 1'b0;
+            awcache_r <= 4'd0;  awprot_r  <= 3'd0;
+            wdata_r   <= tx_wdata[0];
+            wstrb_r   <= tx_wstrb[0];
+            wlast_r   <= (n_beats == 1);
+            bready_r  <= (m == AXI_M_EARLY_READY) ? 1'b1 : 1'b0;
 
             if (m == AXI_M_STRICT_SEQ) begin
-                m_axi_awvalid <= 1'b1; m_axi_wvalid <= 1'b0;
+                awvalid_r <= 1'b1; wvalid_r <= 1'b0;
             end else if (m == AXI_M_DATA_FIRST) begin
-                m_axi_awvalid <= 1'b0; m_axi_wvalid <= 1'b1;
+                awvalid_r <= 1'b0; wvalid_r <= 1'b1;
             end else begin
-                m_axi_awvalid <= 1'b1; m_axi_wvalid <= 1'b1;
+                awvalid_r <= 1'b1; wvalid_r <= 1'b1;
             end
 
             for (cyc = 0; cyc < abort_cyc; cyc = cyc + 1) begin
                 @(posedge clk_i);
-                if (m_axi_awvalid && m_axi_awready) begin aw_done = 1'b1; m_axi_awvalid <= 1'b0; end
+                if (m_axi_awvalid && m_axi_awready) begin aw_done = 1'b1; awvalid_r <= 1'b0; end
                 if (m_axi_wvalid && m_axi_wready) begin
                     b_sent = b_sent + 1;
                     if (b_sent >= n_beats) begin
-                        m_axi_wvalid <= 1'b0;
+                        wvalid_r <= 1'b0;
                     end else begin
-                        m_axi_wdata <= tx_wdata[b_sent];
-                        m_axi_wstrb <= tx_wstrb[b_sent];
-                        m_axi_wlast <= (b_sent == (n_beats - 1));
+                        wdata_r <= tx_wdata[b_sent];
+                        wstrb_r <= tx_wstrb[b_sent];
+                        wlast_r <= (b_sent == (n_beats - 1));
                     end
                 end else if ((m == AXI_M_STRICT_SEQ) && aw_done && (b_sent < n_beats)) begin
-                    m_axi_wvalid <= 1'b1;
+                    wvalid_r <= 1'b1;
                 end
-                if ((m == AXI_M_DATA_FIRST) && !aw_done) m_axi_awvalid <= 1'b1;
+                if ((m == AXI_M_DATA_FIRST) && !aw_done) awvalid_r <= 1'b1;
             end
-            m_axi_awvalid <= 1'b0;
-            m_axi_wvalid  <= 1'b0;
-            m_axi_bready  <= 1'b0;
+            awvalid_r <= 1'b0;
+            wvalid_r  <= 1'b0;
+            bready_r  <= 1'b0;
         end
     endtask
 
@@ -419,135 +479,163 @@ module axi4_master_bfm #(
     );
         int i, cyc;
         begin
+            xstorm_q <= 1'b0;
             case (fault_cls)
                 AXI_FLT_PMP_OOB_WR: begin
-                    m_axi_awid <= 4'h1; m_axi_awaddr <= forbidden_addr; m_axi_awlen <= 8'd3;
-                    m_axi_awsize <= 3'd2; m_axi_awburst <= 2'b01; m_axi_awvalid <= 1'b1;
+                    awid_r <= 4'h1; awaddr_r <= forbidden_addr; awlen_r <= 8'd3;
+                    awsize_r <= 3'd2; awburst_r <= 2'b01; awvalid_r <= 1'b1;
                     cyc = 0; @(posedge clk_i); while (!m_axi_awready && (cyc < WATCH_CYCS)) begin @(posedge clk_i); cyc = cyc + 1; end
-                    m_axi_awvalid <= 1'b0;
+                    awvalid_r <= 1'b0;
                 end
                 AXI_FLT_PMP_STRADDLE: begin
-                    m_axi_awid <= 4'h2; m_axi_awaddr <= forbidden_addr - 32'h20; m_axi_awlen <= 8'd15;
-                    m_axi_awsize <= 3'd2; m_axi_awburst <= 2'b01; m_axi_awvalid <= 1'b1;
+                    awid_r <= 4'h2; awaddr_r <= forbidden_addr - 32'h20; awlen_r <= 8'd15;
+                    awsize_r <= 3'd2; awburst_r <= 2'b01; awvalid_r <= 1'b1;
                     cyc = 0; @(posedge clk_i); while (!m_axi_awready && (cyc < WATCH_CYCS)) begin @(posedge clk_i); cyc = cyc + 1; end
-                    m_axi_awvalid <= 1'b0;
+                    awvalid_r <= 1'b0;
                 end
                 AXI_FLT_W_BEFORE_PMP: begin
-                    m_axi_wdata <= 32'hBADB_EEF0; m_axi_wstrb <= 4'hF; m_axi_wlast <= 1'b1; m_axi_wvalid <= 1'b1;
+                    wdata_r <= 32'hBADB_EEF0; wstrb_r <= 4'hF; wlast_r <= 1'b1; wvalid_r <= 1'b1;
                     cyc = 0; @(posedge clk_i); while (!m_axi_wready && (cyc < WATCH_CYCS)) begin @(posedge clk_i); cyc = cyc + 1; end
-                    m_axi_wvalid <= 1'b0;
-                    m_axi_awid <= 4'h3; m_axi_awaddr <= forbidden_addr; m_axi_awlen <= 8'd0;
-                    m_axi_awsize <= 3'd2; m_axi_awburst <= 2'b01; m_axi_awvalid <= 1'b1;
+                    wvalid_r <= 1'b0;
+                    awid_r <= 4'h3; awaddr_r <= forbidden_addr; awlen_r <= 8'd0;
+                    awsize_r <= 3'd2; awburst_r <= 2'b01; awvalid_r <= 1'b1;
                     cyc = 0; @(posedge clk_i); while (!m_axi_awready && (cyc < WATCH_CYCS)) begin @(posedge clk_i); cyc = cyc + 1; end
-                    m_axi_awvalid <= 1'b0;
+                    awvalid_r <= 1'b0;
                 end
                 AXI_FLT_PMP_OOB_RD: begin
-                    m_axi_arid <= 4'h4; m_axi_araddr <= forbidden_addr; m_axi_arlen <= 8'd3;
-                    m_axi_arsize <= 3'd2; m_axi_arburst <= 2'b01; m_axi_arvalid <= 1'b1;
+                    arid_r <= 4'h4; araddr_r <= forbidden_addr; arlen_r <= 8'd3;
+                    arsize_r <= 3'd2; arburst_r <= 2'b01; arvalid_r <= 1'b1;
                     cyc = 0; @(posedge clk_i); while (!m_axi_arready && (cyc < WATCH_CYCS)) begin @(posedge clk_i); cyc = cyc + 1; end
-                    m_axi_arvalid <= 1'b0;
+                    arvalid_r <= 1'b0;
                 end
                 AXI_FLT_4K_CROSS: begin
-                    m_axi_awid <= 4'h5; m_axi_awaddr <= (legal_addr & 32'hFFFF_F000) | 32'h0FFC; m_axi_awlen <= 8'd1;
-                    m_axi_awsize <= 3'd2; m_axi_awburst <= 2'b01; m_axi_awvalid <= 1'b1;
+                    awid_r <= 4'h5; awaddr_r <= (legal_addr & 32'hFFFF_F000) | 32'h0FFC; awlen_r <= 8'd1;
+                    awsize_r <= 3'd2; awburst_r <= 2'b01; awvalid_r <= 1'b1;
                     cyc = 0; @(posedge clk_i); while (!m_axi_awready && (cyc < WATCH_CYCS)) begin @(posedge clk_i); cyc = cyc + 1; end
-                    m_axi_awvalid <= 1'b0;
+                    awvalid_r <= 1'b0;
                 end
                 AXI_FLT_ILLEGAL_SIZE: begin
-                    m_axi_awid <= 4'h6; m_axi_awaddr <= legal_addr; m_axi_awlen <= 8'd0;
-                    m_axi_awsize <= 3'd3; m_axi_awburst <= 2'b01; m_axi_awvalid <= 1'b1;
+                    awid_r <= 4'h6; awaddr_r <= legal_addr; awlen_r <= 8'd0;
+                    awsize_r <= 3'd3; awburst_r <= 2'b01; awvalid_r <= 1'b1;
                     cyc = 0; @(posedge clk_i); while (!m_axi_awready && (cyc < WATCH_CYCS)) begin @(posedge clk_i); cyc = cyc + 1; end
-                    m_axi_awvalid <= 1'b0;
+                    awvalid_r <= 1'b0;
                 end
                 AXI_FLT_ILLEGAL_BURST: begin
-                    m_axi_arid <= 4'h7; m_axi_araddr <= legal_addr; m_axi_arsize <= 3'd2;
+                    arid_r <= 4'h7; araddr_r <= legal_addr; arsize_r <= 3'd2;
                     if (variant_bit) begin
-                        m_axi_arlen <= 8'd2; m_axi_arburst <= 2'b10; // Non-pow2 WRAP
+                        arlen_r <= 8'd2; arburst_r <= 2'b10; // Non-pow2 WRAP
                     end else begin
-                        m_axi_arlen <= 8'd0; m_axi_arburst <= 2'b11; // Reserved BURST
+                        arlen_r <= 8'd0; arburst_r <= 2'b11; // Reserved BURST
                     end
-                    m_axi_arvalid <= 1'b1;
+                    arvalid_r <= 1'b1;
                     cyc = 0; @(posedge clk_i); while (!m_axi_arready && (cyc < WATCH_CYCS)) begin @(posedge clk_i); cyc = cyc + 1; end
-                    m_axi_arvalid <= 1'b0;
+                    arvalid_r <= 1'b0;
                 end
                 AXI_FLT_EARLY_WLAST: begin
-                    m_axi_awid <= 4'h8; m_axi_awaddr <= legal_addr; m_axi_awlen <= 8'd3;
-                    m_axi_awsize <= 3'd2; m_axi_awburst <= 2'b01; m_axi_awvalid <= 1'b1;
+                    awid_r <= 4'h8; awaddr_r <= legal_addr; awlen_r <= 8'd3;
+                    awsize_r <= 3'd2; awburst_r <= 2'b01; awvalid_r <= 1'b1;
                     cyc = 0; @(posedge clk_i); while (!m_axi_awready && (cyc < WATCH_CYCS)) begin @(posedge clk_i); cyc = cyc + 1; end
-                    m_axi_awvalid <= 1'b0;
-                    m_axi_wdata <= 32'h1234_5678; m_axi_wstrb <= 4'hF; m_axi_wlast <= 1'b1; m_axi_wvalid <= 1'b1;
+                    awvalid_r <= 1'b0;
+                    wdata_r <= 32'h1234_5678; wstrb_r <= 4'hF; wlast_r <= 1'b1; wvalid_r <= 1'b1;
                     cyc = 0; @(posedge clk_i); while (!m_axi_wready && (cyc < WATCH_CYCS)) begin @(posedge clk_i); cyc = cyc + 1; end
-                    m_axi_wvalid <= 1'b0;
+                    wvalid_r <= 1'b0;
                 end
                 AXI_FLT_MISSING_WLAST: begin
-                    m_axi_awid <= 4'h9; m_axi_awaddr <= legal_addr; m_axi_awlen <= 8'd1;
-                    m_axi_awsize <= 3'd2; m_axi_awburst <= 2'b01; m_axi_awvalid <= 1'b1;
+                    awid_r <= 4'h9; awaddr_r <= legal_addr; awlen_r <= 8'd1;
+                    awsize_r <= 3'd2; awburst_r <= 2'b01; awvalid_r <= 1'b1;
                     cyc = 0; @(posedge clk_i); while (!m_axi_awready && (cyc < WATCH_CYCS)) begin @(posedge clk_i); cyc = cyc + 1; end
-                    m_axi_awvalid <= 1'b0;
+                    awvalid_r <= 1'b0;
                     for (i = 0; i < 2; i = i + 1) begin
-                        m_axi_wdata <= 32'hABCD_0000 + i; m_axi_wstrb <= 4'hF; m_axi_wlast <= 1'b0; m_axi_wvalid <= 1'b1;
+                        wdata_r <= 32'hABCD_0000 + i; wstrb_r <= 4'hF; wlast_r <= 1'b0; wvalid_r <= 1'b1;
                         cyc = 0; @(posedge clk_i); while (!m_axi_wready && (cyc < WATCH_CYCS)) begin @(posedge clk_i); cyc = cyc + 1; end
                     end
-                    m_axi_wvalid <= 1'b0;
+                    wvalid_r <= 1'b0;
                 end
                 AXI_FLT_DROP_VALID: begin
-                    m_axi_arid <= 4'hA; m_axi_araddr <= legal_addr; m_axi_arlen <= 8'd7;
-                    m_axi_arsize <= 3'd2; m_axi_arburst <= 2'b01; m_axi_arvalid <= 1'b1; m_axi_rready <= 1'b0;
+                    arid_r <= 4'hA; araddr_r <= legal_addr; arlen_r <= 8'd7;
+                    arsize_r <= 3'd2; arburst_r <= 2'b01; arvalid_r <= 1'b1; rready_r <= 1'b0;
                     cyc = 0; @(posedge clk_i); while (!m_axi_arready && (cyc < WATCH_CYCS)) begin @(posedge clk_i); cyc = cyc + 1; end
-                    m_axi_arid <= 4'hB; m_axi_araddr <= legal_addr + 32'h20; m_axi_arvalid <= 1'b1;
+                    arid_r <= 4'hB; araddr_r <= legal_addr + 32'h20; arvalid_r <= 1'b1;
                     @(posedge clk_i);
-                    m_axi_arvalid <= 1'b0;
+                    arvalid_r <= 1'b0;
                 end
                 AXI_FLT_ILLEGAL_WSTRB: begin
                     // AMBA §A3.4.3 violation: active WSTRB outside narrow transfer active byte lanes
-                    m_axi_awid    <= 4'hD;
-                    m_axi_awaddr  <= {legal_addr[31:2], 2'b00};
-                    m_axi_awlen   <= 8'd0;
-                    m_axi_awsize  <= variant_bit ? 3'd1 : 3'd0; // 2B or 1B at offset 0
-                    m_axi_awburst <= 2'b01;
-                    m_axi_awvalid <= 1'b1;
+                    awid_r    <= 4'hD;
+                    awaddr_r  <= {legal_addr[31:2], 2'b00};
+                    awlen_r   <= 8'd0;
+                    awsize_r  <= variant_bit ? 3'd1 : 3'd0; // 2B or 1B at offset 0
+                    awburst_r <= 2'b01;
+                    awvalid_r <= 1'b1;
                     cyc = 0; @(posedge clk_i); while (!m_axi_awready && (cyc < WATCH_CYCS)) begin @(posedge clk_i); cyc = cyc + 1; end
-                    m_axi_awvalid <= 1'b0;
-                    m_axi_wdata   <= 32'hDEAD_BEEF;
-                    m_axi_wstrb   <= variant_bit ? 4'b0100 : 4'b0010; // Illegal upper byte lane!
-                    m_axi_wlast   <= 1'b1;
-                    m_axi_wvalid  <= 1'b1;
+                    awvalid_r <= 1'b0;
+                    wdata_r   <= 32'hDEAD_BEEF;
+                    wstrb_r   <= variant_bit ? 4'b0100 : 4'b0010; // Illegal upper byte lane!
+                    wlast_r   <= 1'b1;
+                    wvalid_r  <= 1'b1;
                     cyc = 0; @(posedge clk_i); while (!m_axi_wready && (cyc < WATCH_CYCS)) begin @(posedge clk_i); cyc = cyc + 1; end
-                    m_axi_wvalid  <= 1'b0;
+                    wvalid_r  <= 1'b0;
                 end
                 default: begin // AXI_FLT_AW_NO_W_HANG
-                    m_axi_awid <= 4'hC; m_axi_awaddr <= legal_addr; m_axi_awlen <= 8'd3;
-                    m_axi_awsize <= 3'd2; m_axi_awburst <= 2'b01; m_axi_awvalid <= 1'b1;
+                    awid_r <= 4'hC; awaddr_r <= legal_addr; awlen_r <= 8'd3;
+                    awsize_r <= 3'd2; awburst_r <= 2'b01; awvalid_r <= 1'b1;
                     cyc = 0; @(posedge clk_i); while (!m_axi_awready && (cyc < WATCH_CYCS)) begin @(posedge clk_i); cyc = cyc + 1; end
-                    m_axi_awvalid <= 1'b0;
+                    awvalid_r <= 1'b0;
                 end
             endcase
         end
     endtask
 
     // Descriptor buffers for pipelined multi-outstanding bursts (up to 16 in flight)
-    logic [AXI_ID_WIDTH-1:0] pipe_id    [0:15];
-    logic [ADDR_WIDTH-1:0]   pipe_addr  [0:15];
-    logic [7:0]              pipe_len   [0:15];
-    logic [2:0]              pipe_size  [0:15];
-    logic [1:0]              pipe_burst [0:15];
-    logic [1:0]              pipe_bresp [0:15];
-    logic [AXI_ID_WIDTH-1:0] pipe_bid   [0:15];
+    logic [AXI_ID_WIDTH-1:0] pipe_id       [0:15];
+    logic [ADDR_WIDTH-1:0]   pipe_addr     [0:15];
+    logic [7:0]              pipe_len      [0:15];
+    logic [2:0]              pipe_size     [0:15];
+    logic [1:0]              pipe_burst    [0:15];
+    logic [2:0]              pipe_prot     [0:15];
+    logic [1:0]              pipe_exp_resp [0:15];
+    logic [1:0]              pipe_bresp    [0:15];
+    logic [AXI_ID_WIDTH-1:0] pipe_bid      [0:15];
+    int                      pipe_r_base   [0:15];
+    int                      pipe_r_beats  [0:15];
 
     task automatic set_pipe_desc(
-        input int                    idx,
+        input int                      idx,
         input logic [AXI_ID_WIDTH-1:0] id,
-        input logic [ADDR_WIDTH-1:0] addr,
-        input logic [7:0]            len,
-        input logic [2:0]            size,
-        input logic [1:0]            burst
+        input logic [ADDR_WIDTH-1:0]   addr,
+        input logic [7:0]              len,
+        input logic [2:0]              size,
+        input logic [1:0]              burst
     );
         begin
-            pipe_id[idx]    = id;
-            pipe_addr[idx]  = addr;
-            pipe_len[idx]   = len;
-            pipe_size[idx]  = size;
-            pipe_burst[idx] = burst;
+            pipe_id[idx]       = id;
+            pipe_addr[idx]     = addr;
+            pipe_len[idx]      = len;
+            pipe_size[idx]     = size;
+            pipe_burst[idx]    = burst;
+            pipe_prot[idx]     = 3'd0;
+            pipe_exp_resp[idx] = 2'b00;
+        end
+    endtask
+
+    task automatic set_pipe_desc_ex(
+        input int                      idx,
+        input logic [AXI_ID_WIDTH-1:0] id,
+        input logic [ADDR_WIDTH-1:0]   addr,
+        input logic [7:0]              len,
+        input logic [2:0]              size,
+        input logic [1:0]              burst,
+        input logic [2:0]              prot,
+        input logic [1:0]              exp_resp
+    );
+        begin
+            pipe_id[idx]       = id;
+            pipe_addr[idx]     = addr;
+            pipe_len[idx]      = len;
+            pipe_size[idx]     = size;
+            pipe_burst[idx]    = burst;
+            pipe_prot[idx]     = prot;
+            pipe_exp_resp[idx] = exp_resp;
         end
     endtask
 
@@ -568,17 +656,18 @@ module axi4_master_bfm #(
             total_cyc   = 0;
             ok          = 1'b0;
 
-            m_axi_awlock  <= 1'b0; m_axi_awcache <= 4'd0; m_axi_awprot <= prot;
-            m_axi_bready  <= 1'b1;
+            xstorm_q  <= 1'b0;
+            awlock_r  <= 1'b0; awcache_r <= 4'd0; awprot_r <= prot;
+            bready_r  <= 1'b1;
 
             if (n_bursts > 0) begin
-                m_axi_awid    <= pipe_id[0];    m_axi_awaddr  <= pipe_addr[0];
-                m_axi_awlen   <= pipe_len[0];   m_axi_awsize  <= pipe_size[0];
-                m_axi_awburst <= pipe_burst[0]; m_axi_awvalid <= 1'b1;
+                awid_r    <= pipe_id[0];    awaddr_r  <= pipe_addr[0];
+                awlen_r   <= pipe_len[0];   awsize_r  <= pipe_size[0];
+                awburst_r <= pipe_burst[0]; awvalid_r <= 1'b1;
 
-                m_axi_wdata   <= tx_wdata[0];   m_axi_wstrb   <= tx_wstrb[0];
-                m_axi_wlast   <= (pipe_len[0] == 8'd0);
-                m_axi_wvalid  <= 1'b1;
+                wdata_r   <= tx_wdata[0];   wstrb_r   <= tx_wstrb[0];
+                wlast_r   <= (pipe_len[0] == 8'd0);
+                wvalid_r  <= 1'b1;
             end
 
             cyc = 0;
@@ -589,11 +678,11 @@ module axi4_master_bfm #(
                 if (m_axi_awvalid && m_axi_awready) begin
                     aw_idx = aw_idx + 1;
                     if (aw_idx < n_bursts) begin
-                        m_axi_awid    <= pipe_id[aw_idx];    m_axi_awaddr  <= pipe_addr[aw_idx];
-                        m_axi_awlen   <= pipe_len[aw_idx];   m_axi_awsize  <= pipe_size[aw_idx];
-                        m_axi_awburst <= pipe_burst[aw_idx]; m_axi_awvalid <= 1'b1;
+                        awid_r    <= pipe_id[aw_idx];    awaddr_r  <= pipe_addr[aw_idx];
+                        awlen_r   <= pipe_len[aw_idx];   awsize_r  <= pipe_size[aw_idx];
+                        awburst_r <= pipe_burst[aw_idx]; awvalid_r <= 1'b1;
                     end else begin
-                        m_axi_awvalid <= 1'b0;
+                        awvalid_r <= 1'b0;
                     end
                 end
 
@@ -606,13 +695,13 @@ module axi4_master_bfm #(
                         w_beat_idx  = 0;
                     end
                     if (w_burst_idx < n_bursts) begin
-                        cur_w_beats   = {24'd0, pipe_len[w_burst_idx]} + 1;
-                        m_axi_wdata  <= tx_wdata[w_flat_idx];
-                        m_axi_wstrb  <= tx_wstrb[w_flat_idx];
-                        m_axi_wlast  <= (w_beat_idx == (cur_w_beats - 1));
-                        m_axi_wvalid <= 1'b1;
+                        cur_w_beats = {24'd0, pipe_len[w_burst_idx]} + 1;
+                        wdata_r    <= tx_wdata[w_flat_idx];
+                        wstrb_r    <= tx_wstrb[w_flat_idx];
+                        wlast_r    <= (w_beat_idx == (cur_w_beats - 1));
+                        wvalid_r   <= 1'b1;
                     end else begin
-                        m_axi_wvalid <= 1'b0;
+                        wvalid_r   <= 1'b0;
                     end
                 end
 
@@ -623,11 +712,120 @@ module axi4_master_bfm #(
                 end
             end
 
-            m_axi_awvalid <= 1'b0;
-            m_axi_wvalid  <= 1'b0;
-            m_axi_bready  <= 1'b0;
-            total_cyc      = cyc;
-            ok             = (aw_idx == n_bursts) && (w_burst_idx == n_bursts) && (b_idx == n_bursts);
+            awvalid_r <= 1'b0;
+            wvalid_r  <= 1'b0;
+            bready_r  <= 1'b0;
+            total_cyc  = cyc;
+            ok         = (aw_idx == n_bursts) && (w_burst_idx == n_bursts) && (b_idx == n_bursts);
+        end
+    endtask
+
+    // Issue n_bursts pipelined AXI4 writes with per-descriptor PROT, optional W delay,
+    // and strict AMBA §A5.3.1 per-ID FIFO response/order verification (allows OOO across distinct IDs)
+    task automatic write_bursts_pipelined_checked(
+        input  int   n_bursts,
+        input  int   w_delay_cycs,
+        output int   total_cyc,
+        output logic order_resp_ok,
+        output logic ok
+    );
+        int          aw_idx, w_burst_idx, w_beat_idx, w_flat_idx, b_idx, cyc, cur_w_beats, w_wait, k, match_k;
+        logic [15:0] b_desc_done;
+        begin
+            aw_idx        = 0;
+            w_burst_idx   = 0;
+            w_beat_idx    = 0;
+            w_flat_idx    = 0;
+            b_idx         = 0;
+            total_cyc     = 0;
+            order_resp_ok = 1'b1;
+            ok            = 1'b0;
+            w_wait        = w_delay_cycs;
+            b_desc_done   = 16'd0;
+
+            xstorm_q  <= 1'b0;
+            awlock_r  <= 1'b0; awcache_r <= 4'd0;
+            bready_r  <= 1'b1;
+
+            if (n_bursts > 0) begin
+                awid_r    <= pipe_id[0];    awaddr_r  <= pipe_addr[0];
+                awlen_r   <= pipe_len[0];   awsize_r  <= pipe_size[0];
+                awburst_r <= pipe_burst[0]; awprot_r  <= pipe_prot[0];
+                awvalid_r <= 1'b1;
+
+                wdata_r   <= tx_wdata[0];   wstrb_r   <= tx_wstrb[0];
+                wlast_r   <= (pipe_len[0] == 8'd0);
+                wvalid_r  <= (w_delay_cycs == 0);
+            end
+
+            cyc = 0;
+            while ((b_idx < n_bursts) && (cyc < WATCH_CYCS)) begin
+                @(posedge clk_i);
+                cyc = cyc + 1;
+
+                if (m_axi_awvalid && m_axi_awready) begin
+                    aw_idx = aw_idx + 1;
+                    if (aw_idx < n_bursts) begin
+                        awid_r    <= pipe_id[aw_idx];    awaddr_r  <= pipe_addr[aw_idx];
+                        awlen_r   <= pipe_len[aw_idx];   awsize_r  <= pipe_size[aw_idx];
+                        awburst_r <= pipe_burst[aw_idx]; awprot_r  <= pipe_prot[aw_idx];
+                        awvalid_r <= 1'b1;
+                    end else begin
+                        awvalid_r <= 1'b0;
+                    end
+                end
+
+                if (w_wait > 0) begin
+                    w_wait = w_wait - 1;
+                    if ((w_wait == 0) && (w_burst_idx < n_bursts)) wvalid_r <= 1'b1;
+                end else if (m_axi_wvalid && m_axi_wready) begin
+                    cur_w_beats = {24'd0, pipe_len[w_burst_idx]} + 1;
+                    w_beat_idx  = w_beat_idx + 1;
+                    w_flat_idx  = w_flat_idx + 1;
+                    if (w_beat_idx >= cur_w_beats) begin
+                        w_burst_idx = w_burst_idx + 1;
+                        w_beat_idx  = 0;
+                    end
+                    if (w_burst_idx < n_bursts) begin
+                        cur_w_beats = {24'd0, pipe_len[w_burst_idx]} + 1;
+                        wdata_r    <= tx_wdata[w_flat_idx];
+                        wstrb_r    <= tx_wstrb[w_flat_idx];
+                        wlast_r    <= (w_beat_idx == (cur_w_beats - 1));
+                        wvalid_r   <= 1'b1;
+                    end else begin
+                        wvalid_r   <= 1'b0;
+                    end
+                end
+
+                if (m_axi_bvalid && m_axi_bready) begin
+                    match_k = -1;
+                    for (k = 0; k < n_bursts; k = k + 1) begin
+                        if (!b_desc_done[k] && (pipe_id[k] === m_axi_bid) && (match_k == -1)) begin
+                            match_k = k;
+                        end
+                    end
+                    if (match_k == -1) begin
+                        $display("[ERROR][AXI4_MST_BFM @ %0t] Unsolicited/duplicate BID=%h", $time, m_axi_bid);
+                        order_resp_ok = 1'b0;
+                    end else begin
+                        b_desc_done[match_k] = 1'b1;
+                        if (m_axi_bresp !== pipe_exp_resp[match_k]) begin
+                            $display("[ERROR][AXI4_MST_BFM @ %0t] Same-ID WR order/resp mismatch (desc=%0d ID=%h got=%b exp=%b)",
+                                     $time, match_k, m_axi_bid, m_axi_bresp, pipe_exp_resp[match_k]);
+                            order_resp_ok = 1'b0;
+                        end
+                    end
+                    pipe_bid[b_idx]   = m_axi_bid;
+                    pipe_bresp[b_idx] = m_axi_bresp;
+                    b_idx             = b_idx + 1;
+                end
+            end
+
+            awvalid_r <= 1'b0;
+            wvalid_r  <= 1'b0;
+            bready_r  <= 1'b0;
+            total_cyc  = cyc;
+            ok         = (aw_idx == n_bursts) && (w_burst_idx == n_bursts) && (b_idx == n_bursts);
         end
     endtask
 
@@ -649,13 +847,14 @@ module axi4_master_bfm #(
             id_last_ok  = 1'b1;
             ok          = 1'b0;
 
-            m_axi_arlock  <= 1'b0; m_axi_arcache <= 4'd0; m_axi_arprot <= prot;
-            m_axi_rready  <= 1'b1;
+            xstorm_q  <= 1'b0;
+            arlock_r  <= 1'b0; arcache_r <= 4'd0; arprot_r <= prot;
+            rready_r  <= 1'b1;
 
             if (n_bursts > 0) begin
-                m_axi_arid    <= pipe_id[0];    m_axi_araddr  <= pipe_addr[0];
-                m_axi_arlen   <= pipe_len[0];   m_axi_arsize  <= pipe_size[0];
-                m_axi_arburst <= pipe_burst[0]; m_axi_arvalid <= 1'b1;
+                arid_r    <= pipe_id[0];    araddr_r  <= pipe_addr[0];
+                arlen_r   <= pipe_len[0];   arsize_r  <= pipe_size[0];
+                arburst_r <= pipe_burst[0]; arvalid_r <= 1'b1;
             end
 
             cyc = 0;
@@ -666,11 +865,11 @@ module axi4_master_bfm #(
                 if (m_axi_arvalid && m_axi_arready) begin
                     ar_idx = ar_idx + 1;
                     if (ar_idx < n_bursts) begin
-                        m_axi_arid    <= pipe_id[ar_idx];    m_axi_araddr  <= pipe_addr[ar_idx];
-                        m_axi_arlen   <= pipe_len[ar_idx];   m_axi_arsize  <= pipe_size[ar_idx];
-                        m_axi_arburst <= pipe_burst[ar_idx]; m_axi_arvalid <= 1'b1;
+                        arid_r    <= pipe_id[ar_idx];    araddr_r  <= pipe_addr[ar_idx];
+                        arlen_r   <= pipe_len[ar_idx];   arsize_r  <= pipe_size[ar_idx];
+                        arburst_r <= pipe_burst[ar_idx]; arvalid_r <= 1'b1;
                     end else begin
-                        m_axi_arvalid <= 1'b0;
+                        arvalid_r <= 1'b0;
                     end
                 end
 
@@ -690,10 +889,104 @@ module axi4_master_bfm #(
                 end
             end
 
-            m_axi_arvalid <= 1'b0;
-            m_axi_rready  <= 1'b0;
-            total_cyc      = cyc;
-            ok             = (ar_idx == n_bursts) && (r_burst_idx == n_bursts);
+            arvalid_r <= 1'b0;
+            rready_r  <= 1'b0;
+            total_cyc  = cyc;
+            ok         = (ar_idx == n_bursts) && (r_burst_idx == n_bursts);
+        end
+    endtask
+
+    // Issue n_bursts pipelined AXI4 reads supporting OOO completion & beat-level interleaving
+    // across distinct IDs while strictly enforcing AMBA §A5.3.1 per-ID FIFO ordering & RLAST
+    task automatic read_bursts_pipelined_checked(
+        input  int   n_bursts,
+        output int   total_cyc,
+        output logic order_resp_ok,
+        output logic ok
+    );
+        int          ar_idx, r_done_cnt, cyc, k, match_k, flat_off;
+        logic [15:0] r_desc_done;
+        begin
+            ar_idx        = 0;
+            r_done_cnt    = 0;
+            total_cyc     = 0;
+            order_resp_ok = 1'b1;
+            ok            = 1'b0;
+
+            flat_off    = 0;
+            r_desc_done = 16'd0;
+            for (k = 0; k < 16; k = k + 1) begin
+                pipe_r_beats[k] = 0;
+                pipe_r_base[k]  = flat_off;
+                if (k < n_bursts) flat_off = flat_off + ({24'd0, pipe_len[k]} + 1);
+            end
+
+            xstorm_q  <= 1'b0;
+            arlock_r  <= 1'b0; arcache_r <= 4'd0;
+            rready_r  <= 1'b1;
+
+            if (n_bursts > 0) begin
+                arid_r    <= pipe_id[0];    araddr_r  <= pipe_addr[0];
+                arlen_r   <= pipe_len[0];   arsize_r  <= pipe_size[0];
+                arburst_r <= pipe_burst[0]; arprot_r  <= pipe_prot[0];
+                arvalid_r <= 1'b1;
+            end
+
+            cyc = 0;
+            while ((r_done_cnt < n_bursts) && (cyc < WATCH_CYCS)) begin
+                @(posedge clk_i);
+                cyc = cyc + 1;
+
+                if (m_axi_arvalid && m_axi_arready) begin
+                    ar_idx = ar_idx + 1;
+                    if (ar_idx < n_bursts) begin
+                        arid_r    <= pipe_id[ar_idx];    araddr_r  <= pipe_addr[ar_idx];
+                        arlen_r   <= pipe_len[ar_idx];   arsize_r  <= pipe_size[ar_idx];
+                        arburst_r <= pipe_burst[ar_idx]; arprot_r  <= pipe_prot[ar_idx];
+                        arvalid_r <= 1'b1;
+                    end else begin
+                        arvalid_r <= 1'b0;
+                    end
+                end
+
+                if (m_axi_rvalid && m_axi_rready) begin
+                    match_k = -1;
+                    for (k = 0; k < n_bursts; k = k + 1) begin
+                        if (!r_desc_done[k] && (pipe_id[k] === m_axi_rid) && (match_k == -1)) begin
+                            match_k = k;
+                        end
+                    end
+                    if (match_k == -1) begin
+                        $display("[ERROR][AXI4_MST_BFM @ %0t] Unsolicited/duplicate RID=%h", $time, m_axi_rid);
+                        order_resp_ok = 1'b0;
+                    end else begin
+                        if ((pipe_r_base[match_k] + pipe_r_beats[match_k]) < 256) begin
+                            rx_rdata[pipe_r_base[match_k] + pipe_r_beats[match_k]] = m_axi_rdata;
+                            rx_rresp[pipe_r_base[match_k] + pipe_r_beats[match_k]] = m_axi_rresp;
+                        end
+                        if (m_axi_rresp !== pipe_exp_resp[match_k]) begin
+                            $display("[ERROR][AXI4_MST_BFM @ %0t] Same-ID RD order/resp mismatch (desc=%0d beat=%0d ID=%h got=%b exp=%b)",
+                                     $time, match_k, pipe_r_beats[match_k], m_axi_rid, m_axi_rresp, pipe_exp_resp[match_k]);
+                            order_resp_ok = 1'b0;
+                        end
+                        if (m_axi_rlast !== (pipe_r_beats[match_k] == {24'd0, pipe_len[match_k]})) begin
+                            $display("[ERROR][AXI4_MST_BFM @ %0t] Per-ID RLAST mismatch (desc=%0d beat=%0d exp_len=%0d ID=%h rlast=%b)",
+                                     $time, match_k, pipe_r_beats[match_k], pipe_len[match_k], m_axi_rid, m_axi_rlast);
+                            order_resp_ok = 1'b0;
+                        end
+                        pipe_r_beats[match_k] = pipe_r_beats[match_k] + 1;
+                        if (m_axi_rlast) begin
+                            r_desc_done[match_k] = 1'b1;
+                            r_done_cnt           = r_done_cnt + 1;
+                        end
+                    end
+                end
+            end
+
+            arvalid_r <= 1'b0;
+            rready_r  <= 1'b0;
+            total_cyc  = cyc;
+            ok         = (ar_idx == n_bursts) && (r_done_cnt == n_bursts);
         end
     endtask
 

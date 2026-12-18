@@ -10,11 +10,12 @@
 `timescale 1ns / 1ps
 
 module axil_slave_bfm #(
-    parameter int ADDR_WIDTH = 32,
-    parameter int DATA_WIDTH = 32,
-    parameter int STRB_WIDTH = (DATA_WIDTH / 8),
-    parameter int MEM_WORDS  = 256,
-    parameter int SLOW_WAITS = 2
+    parameter int ADDR_WIDTH     = 32,
+    parameter int DATA_WIDTH     = 32,
+    parameter int STRB_WIDTH     = (DATA_WIDTH / 8),
+    parameter int MEM_WORDS      = 256,
+    parameter int SLOW_WAITS     = 2,
+    parameter bit IDLE_X_PAYLOAD = 1'b0
 )(
     input  logic                  clk_i,
     input  logic                  rstn_i,
@@ -63,6 +64,17 @@ module axil_slave_bfm #(
     logic [1:0]            bresp_q, rresp_q;
     logic [DATA_WIDTH-1:0] rdata_q;
     int                    wait_cnt_q;
+    logic                  idle_x_en_q;
+
+    initial begin
+        idle_x_en_q = IDLE_X_PAYLOAD;
+    end
+
+    task automatic set_idle_x(input logic en);
+        begin
+            idle_x_en_q = en;
+        end
+    endtask
 
     task automatic init_mem(input logic [DATA_WIDTH-1:0] base_pat);
         int i;
@@ -100,17 +112,17 @@ module axil_slave_bfm #(
             s_axil_awready = 1'b0;
             s_axil_wready  = 1'b0;
             s_axil_bvalid  = 1'b0;
-            s_axil_bresp   = 2'b00;
+            s_axil_bresp   = idle_x_en_q ? 2'bxx : 2'b00;
             s_axil_arready = 1'b0;
             s_axil_rvalid  = 1'b0;
-            s_axil_rdata   = '0;
-            s_axil_rresp   = 2'b00;
+            s_axil_rdata   = idle_x_en_q ? {DATA_WIDTH{1'bx}} : '0;
+            s_axil_rresp   = idle_x_en_q ? 2'bxx : 2'b00;
         end else begin
             s_axil_bvalid  = bvalid_q;
-            s_axil_bresp   = bresp_q;
+            s_axil_bresp   = (!bvalid_q && idle_x_en_q) ? 2'bxx : bresp_q;
             s_axil_rvalid  = rvalid_q;
-            s_axil_rdata   = rdata_q;
-            s_axil_rresp   = rresp_q;
+            s_axil_rdata   = (!rvalid_q && idle_x_en_q) ? {DATA_WIDTH{1'bx}} : rdata_q;
+            s_axil_rresp   = (!rvalid_q && idle_x_en_q) ? 2'bxx : rresp_q;
             case (mode_i)
                 AXI_S_DEFAULT_RDY: begin
                     s_axil_awready = !aw_got_q && wr_free;

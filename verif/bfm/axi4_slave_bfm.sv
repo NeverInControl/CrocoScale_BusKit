@@ -16,13 +16,15 @@
 `timescale 1ns / 1ps
 
 module axi4_slave_bfm #(
-    parameter int AXI_ID_WIDTH = 4,
-    parameter int ADDR_WIDTH   = 32,
-    parameter int DATA_WIDTH   = 32,
-    parameter int STRB_WIDTH   = (DATA_WIDTH / 8),
-    parameter int MEM_BYTES      = 16384,
-    parameter int SLOW_WAITS     = 2,
-    parameter bit RANDOM_EARLY_W = 1'b0 // Set 1'b1 for multi-beat W-before-AW in RANDOM mode (triggers Vivado PC v2.0.21 L3809 bug)
+    parameter int AXI_ID_WIDTH        = 4,
+    parameter int ADDR_WIDTH          = 32,
+    parameter int DATA_WIDTH          = 32,
+    parameter int STRB_WIDTH          = (DATA_WIDTH / 8),
+    parameter int MEM_BYTES           = 16384,
+    parameter int SLOW_WAITS          = 2,
+    parameter bit RANDOM_EARLY_W      = 1'b0, // Set 1'b1 for multi-beat W-before-AW in RANDOM mode (triggers Vivado PC v2.0.21 L3809 bug)
+    parameter bit IDLE_X_PAYLOAD      = 1'b0, // Drive legal AMBA 'X' on idle B/R payload & ID signals while VALID=0
+    parameter bit ENABLE_R_INTERLEAVE = 1'b0  // Interleave R beats across active distinct-ARID bursts (AMBA §A5.3.1 compliant)
 )(
     input  logic                    clk_i,
     input  logic                    rstn_i,
@@ -76,6 +78,7 @@ module axi4_slave_bfm #(
     localparam int ADDR_LSB    = (STRB_WIDTH > 1) ? $clog2(STRB_WIDTH) : 0;
     localparam int Q_DEPTH     = 16;
     localparam int WQ_DEPTH    = 64;
+    localparam int R_SLOTS     = 4;
 
     logic [7:0]  ram [0:MEM_BYTES-1];
     logic [31:0] rng_q;
@@ -106,17 +109,49 @@ module axi4_slave_bfm #(
     logic [1:0]              arq_burst [0:Q_DEPTH-1];
     int                      arq_wr, arq_rd, arq_cnt;
 
-    logic                    rd_act_q;
-    logic [AXI_ID_WIDTH-1:0] rd_id_q;
-    logic [ADDR_WIDTH-1:0]   rd_addr_q;
-    logic [7:0]              rd_rem_q, rd_len_q;
-    logic [2:0]              rd_size_q;
-    logic [1:0]              rd_burst_q;
+    logic                    rslot_act   [0:R_SLOTS-1];
+    logic [AXI_ID_WIDTH-1:0] rslot_id    [0:R_SLOTS-1];
+    logic [ADDR_WIDTH-1:0]   rslot_addr  [0:R_SLOTS-1];
+    logic [7:0]              rslot_rem   [0:R_SLOTS-1];
+    logic [7:0]              rslot_len   [0:R_SLOTS-1];
+    logic [2:0]              rslot_size  [0:R_SLOTS-1];
+    logic [1:0]              rslot_burst [0:R_SLOTS-1];
+    int                      rslot_beat  [0:R_SLOTS-1];
+    int                      rslot_rr_q;
+    int                      rs_rst;
+    logic                    n_rs_act    [0:R_SLOTS-1];
+    logic [AXI_ID_WIDTH-1:0] n_rs_id     [0:R_SLOTS-1];
+    logic [ADDR_WIDTH-1:0]   n_rs_addr   [0:R_SLOTS-1];
+    logic [7:0]              n_rs_rem    [0:R_SLOTS-1];
+    logic [7:0]              n_rs_len    [0:R_SLOTS-1];
+    logic [2:0]              n_rs_size   [0:R_SLOTS-1];
+    logic [1:0]              n_rs_burst  [0:R_SLOTS-1];
+    int                      n_rs_beat   [0:R_SLOTS-1];
+
+    logic                    idle_x_en_q;
+    logic                    r_interleave_en_q;
 
     logic                    bvalid_q, rvalid_q, rlast_q;
     logic [AXI_ID_WIDTH-1:0] bid_q, rid_q;
     logic [1:0]              bresp_q, rresp_q;
     logic [DATA_WIDTH-1:0]   rdata_q;
+
+    initial begin
+        idle_x_en_q       = IDLE_X_PAYLOAD;
+        r_interleave_en_q = ENABLE_R_INTERLEAVE;
+    end
+
+    task automatic set_idle_x(input logic en);
+        begin
+            idle_x_en_q = en;
+        end
+    endtask
+
+    task automatic set_r_interleave(input logic en);
+        begin
+            r_interleave_en_q = en;
+        end
+    endtask
 
     // Task-driven hostile-slave fault injectors (zero port changes -> 100% backward compatible)
     logic                    flt_corrupt_bid_q;
@@ -268,14 +303,24 @@ module axi4_slave_bfm #(
         end else if (mode_i == AXI_S_HANG) begin
             s_axi_awready = 1'b0;
             s_axi_wready  = 1'b0;
-            s_axi_bvalid  = 1'b0; s_axi_bid = '0; s_axi_bresp = 2'b00;
+            s_axi_bvalid  = 1'b0;
+            s_axi_bid     = idle_x_en_q ? {AXI_ID_WIDTH{1'bx}} : '0;
+            s_axi_bresp   = idle_x_en_q ? 2'bxx                : 2'b00;
             s_axi_arready = 1'b0;
-            s_axi_rvalid  = 1'b0; s_axi_rid = '0; s_axi_rdata = '0;
-            s_axi_rresp   = 2'b00; s_axi_rlast = 1'b0;
+            s_axi_rvalid  = 1'b0;
+            s_axi_rid     = idle_x_en_q ? {AXI_ID_WIDTH{1'bx}} : '0;
+            s_axi_rdata   = idle_x_en_q ? {DATA_WIDTH{1'bx}}   : '0;
+            s_axi_rresp   = idle_x_en_q ? 2'bxx                : 2'b00;
+            s_axi_rlast   = idle_x_en_q ? 1'bx                 : 1'b0;
         end else begin
-            s_axi_bvalid = bvalid_q; s_axi_bid = bid_q; s_axi_bresp = bresp_q;
-            s_axi_rvalid = rvalid_q; s_axi_rid = rid_q; s_axi_rdata = rdata_q;
-            s_axi_rresp  = rresp_q;  s_axi_rlast = rlast_q;
+            s_axi_bvalid = bvalid_q;
+            s_axi_bid    = (!bvalid_q && idle_x_en_q) ? {AXI_ID_WIDTH{1'bx}} : bid_q;
+            s_axi_bresp  = (!bvalid_q && idle_x_en_q) ? 2'bxx                : bresp_q;
+            s_axi_rvalid = rvalid_q;
+            s_axi_rid    = (!rvalid_q && idle_x_en_q) ? {AXI_ID_WIDTH{1'bx}} : rid_q;
+            s_axi_rdata  = (!rvalid_q && idle_x_en_q) ? {DATA_WIDTH{1'bx}}   : rdata_q;
+            s_axi_rresp  = (!rvalid_q && idle_x_en_q) ? 2'bxx                : rresp_q;
+            s_axi_rlast  = (!rvalid_q && idle_x_en_q) ? 1'bx                 : rlast_q;
             case (mode_i)
                 AXI_S_DEFAULT_RDY: begin
                     s_axi_awready = (awq_cnt < (Q_DEPTH - 2));
@@ -322,8 +367,17 @@ module axi4_slave_bfm #(
             cur_w_addr   <= '0; cur_w_loaded <= 1'b0;
             bq_wr        <= 0; bq_rd  <= 0; bq_cnt  <= 0;
             arq_wr       <= 0; arq_rd <= 0; arq_cnt <= 0;
-            rd_act_q     <= 1'b0; rd_id_q <= '0; rd_addr_q <= '0;
-            rd_rem_q     <= 8'd0; rd_len_q <= 8'd0; rd_size_q <= 3'd2; rd_burst_q <= 2'b01;
+            for (rs_rst = 0; rs_rst < R_SLOTS; rs_rst = rs_rst + 1) begin
+                rslot_act[rs_rst]   <= 1'b0;
+                rslot_id[rs_rst]    <= '0;
+                rslot_addr[rs_rst]  <= '0;
+                rslot_rem[rs_rst]   <= 8'd0;
+                rslot_len[rs_rst]   <= 8'd0;
+                rslot_size[rs_rst]  <= 3'd2;
+                rslot_burst[rs_rst] <= 2'b01;
+                rslot_beat[rs_rst]  <= 0;
+            end
+            rslot_rr_q   <= 0;
             bvalid_q     <= 1'b0; bid_q <= '0; bresp_q <= 2'b00;
             rvalid_q     <= 1'b0; rid_q <= '0; rdata_q <= '0; rresp_q <= 2'b00; rlast_q <= 1'b0;
             rd_beat_idx_q       <= 0;
@@ -344,15 +398,14 @@ module axi4_slave_bfm #(
             int                      n_b_wr, n_b_rd, n_b_cnt;
             int                      n_ar_wr, n_ar_rd, n_ar_cnt;
             logic [ADDR_WIDTH-1:0]   n_cur_w_addr, eff_addr;
-            logic                    n_cur_w_loaded, n_bv, n_rv, n_rl, n_rd_act;
-            logic [AXI_ID_WIDTH-1:0] n_bid, n_rid, n_rd_id;
-            logic [1:0]              n_bresp, n_rresp, n_rd_burst;
+            logic                    n_cur_w_loaded, n_bv, n_rv, n_rl;
+            logic [AXI_ID_WIDTH-1:0] n_bid, n_rid;
+            logic [1:0]              n_bresp, n_rresp;
             logic [DATA_WIDTH-1:0]   n_rdata, eff_wd;
             logic [STRB_WIDTH-1:0]   eff_ws;
             logic                    eff_wl;
-            logic [ADDR_WIDTH-1:0]   n_rd_addr;
-            logic [7:0]              n_rd_rem, n_rd_len;
-            logic [2:0]              n_rd_size;
+            int                      n_rs_rr, rs_i, rs_pick, rs_free, max_rs, cand_idx;
+            logic                    same_id_busy, promoted;
             logic [ADDR_MASK_W-1:0]  wb, rb;
             int                      b_lane;
 
@@ -366,8 +419,17 @@ module axi4_slave_bfm #(
             n_cur_w_loaded = cur_w_loaded;
             n_bv           = bvalid_q; n_bid = bid_q; n_bresp = bresp_q;
             n_rv           = rvalid_q; n_rid = rid_q; n_rdata = rdata_q; n_rresp = rresp_q; n_rl = rlast_q;
-            n_rd_act       = rd_act_q; n_rd_id = rd_id_q; n_rd_addr = rd_addr_q;
-            n_rd_rem       = rd_rem_q; n_rd_len = rd_len_q; n_rd_size = rd_size_q; n_rd_burst = rd_burst_q;
+            n_rs_rr        = rslot_rr_q;
+            for (rs_i = 0; rs_i < R_SLOTS; rs_i = rs_i + 1) begin
+                n_rs_act[rs_i]   = rslot_act[rs_i];
+                n_rs_id[rs_i]    = rslot_id[rs_i];
+                n_rs_addr[rs_i]  = rslot_addr[rs_i];
+                n_rs_rem[rs_i]   = rslot_rem[rs_i];
+                n_rs_len[rs_i]   = rslot_len[rs_i];
+                n_rs_size[rs_i]  = rslot_size[rs_i];
+                n_rs_burst[rs_i] = rslot_burst[rs_i];
+                n_rs_beat[rs_i]  = rslot_beat[rs_i];
+            end
 
             if ((mode_i == AXI_S_XSTORM) || (mode_i == AXI_S_HANG)) begin
                 n_bv   = 1'b0;
@@ -464,16 +526,42 @@ module axi4_slave_bfm #(
                     n_wait             = 0;
                 end
 
+                // Promote queued AR bursts into active read slots (enforcing AMBA §A5.3.1 same-ID ordering)
+                max_rs   = r_interleave_en_q ? R_SLOTS : 1;
+                promoted = 1'b1;
+                while (promoted && (n_ar_cnt > 0)) begin
+                    promoted     = 1'b0;
+                    rs_free      = -1;
+                    same_id_busy = 1'b0;
+                    for (rs_i = 0; rs_i < max_rs; rs_i = rs_i + 1) begin
+                        if (n_rs_act[rs_i]) begin
+                            if (n_rs_id[rs_i] == arq_id[n_ar_rd]) same_id_busy = 1'b1;
+                        end else if (rs_free == -1) begin
+                            rs_free = rs_i;
+                        end
+                    end
+                    if ((rs_free != -1) && !same_id_busy) begin
+                        n_rs_act[rs_free]   = 1'b1;
+                        n_rs_id[rs_free]    = arq_id[n_ar_rd];
+                        n_rs_addr[rs_free]  = arq_addr[n_ar_rd];
+                        n_rs_rem[rs_free]   = arq_len[n_ar_rd];
+                        n_rs_len[rs_free]   = arq_len[n_ar_rd];
+                        n_rs_size[rs_free]  = arq_size[n_ar_rd];
+                        n_rs_burst[rs_free] = arq_burst[n_ar_rd];
+                        n_rs_beat[rs_free]  = 0;
+                        n_ar_rd             = (n_ar_rd + 1) % Q_DEPTH;
+                        n_ar_cnt            = n_ar_cnt - 1;
+                        promoted            = 1'b1;
+                    end
+                end
+
                 if (rvalid_q && !s_axi_rready) begin
                     if (flt_drop_rvalid_q) begin
                         n_rv              = 1'b0;
                         flt_drop_rvalid_q <= 1'b0;
                     end
                 end else begin
-                    if (r_h && rlast_q) begin
-                        n_rv     = 1'b0;
-                        n_rd_act = 1'b0;
-                    end else if (r_h) begin
+                    if (r_h) begin
                         n_rv = 1'b0;
                     end
 
@@ -484,62 +572,45 @@ module axi4_slave_bfm #(
                         n_rresp       = flt_unsol_rresp_q;
                         n_rl          = flt_unsol_rlast_q;
                         flt_unsol_r_q <= 1'b0;
-                    end else if (n_rd_act && !n_rv) begin
-                        if ((mode_i != AXI_S_RANDOM) || (nxt_rng[9:8] != 2'b00)) begin
-                            rb        = (ADDR_LSB > 0) ? {n_rd_addr[ADDR_MASK_W-1:ADDR_LSB], {ADDR_LSB{1'b0}}} : n_rd_addr[ADDR_MASK_W-1:0];
-                            n_rv      = 1'b1;
-                            n_rid     = (flt_corrupt_rid_q && (rd_beat_idx_q == flt_rid_beat_q)) ? (n_rd_id ^ flt_rid_xor_q) : n_rd_id;
-                            if (flt_corrupt_rid_q && (rd_beat_idx_q == flt_rid_beat_q)) flt_corrupt_rid_q <= 1'b0;
-                            n_rdata   = '0;
-                            for (b_lane = 0; b_lane < STRB_WIDTH; b_lane = b_lane + 1) begin
-                                n_rdata[b_lane*8 +: 8] = ram[rb + b_lane];
+                    end else if (!n_rv) begin
+                        rs_pick = -1;
+                        for (rs_i = 0; rs_i < max_rs; rs_i = rs_i + 1) begin
+                            cand_idx = (n_rs_rr + rs_i) % max_rs;
+                            if (n_rs_act[cand_idx] && (rs_pick == -1)) begin
+                                rs_pick = cand_idx;
                             end
-                            n_rresp   = force_rresp_i;
-                            if (flt_early_rlast_q && (rd_beat_idx_q == flt_early_beat_q)) begin
-                                n_rl              = 1'b1;
-                                flt_early_rlast_q <= 1'b0;
-                            end else if (flt_missing_rlast_q && (n_rd_rem == 8'd0)) begin
-                                n_rl                = 1'b0;
-                                flt_missing_rlast_q <= 1'b0;
-                            end else begin
-                                n_rl = (n_rd_rem == 8'd0);
-                            end
-                            rd_beat_idx_q <= rd_beat_idx_q + 1;
-                            na_tmp    = axi_vip_next_addr({20'd0, n_rd_addr[11:0]}, n_rd_size, n_rd_burst, n_rd_len);
-                            n_rd_addr = {n_rd_addr[ADDR_WIDTH-1:12], na_tmp[11:0]};
-                            if (n_rd_rem != 8'd0) n_rd_rem = n_rd_rem - 8'd1;
                         end
-                    end else if (!n_rd_act && !n_rv && (n_ar_cnt > 0)) begin
-                        if ((mode_i != AXI_S_RANDOM) || (nxt_rng[11:10] != 2'b00)) begin
-                            rb         = (ADDR_LSB > 0) ? {arq_addr[n_ar_rd][ADDR_MASK_W-1:ADDR_LSB], {ADDR_LSB{1'b0}}} : arq_addr[n_ar_rd][ADDR_MASK_W-1:0];
-                            n_rd_act   = 1'b1;
-                            n_rd_id    = arq_id[n_ar_rd];
-                            n_rd_len   = arq_len[n_ar_rd];
-                            n_rd_size  = arq_size[n_ar_rd];
-                            n_rd_burst = arq_burst[n_ar_rd];
-                            na_tmp     = axi_vip_next_addr({20'd0, arq_addr[n_ar_rd][11:0]}, arq_size[n_ar_rd], arq_burst[n_ar_rd], arq_len[n_ar_rd]);
-                            n_rd_addr  = {arq_addr[n_ar_rd][ADDR_WIDTH-1:12], na_tmp[11:0]};
-                            n_rd_rem   = (arq_len[n_ar_rd] == 8'd0) ? 8'd0 : (arq_len[n_ar_rd] - 8'd1);
-                            n_rv       = 1'b1;
-                            n_rid      = (flt_corrupt_rid_q && (flt_rid_beat_q == 0)) ? (arq_id[n_ar_rd] ^ flt_rid_xor_q) : arq_id[n_ar_rd];
-                            if (flt_corrupt_rid_q && (flt_rid_beat_q == 0)) flt_corrupt_rid_q <= 1'b0;
-                            n_rdata    = '0;
+
+                        if ((rs_pick != -1) && ((mode_i != AXI_S_RANDOM) || (nxt_rng[9:8] != 2'b00))) begin
+                            rb      = (ADDR_LSB > 0) ? {n_rs_addr[rs_pick][ADDR_MASK_W-1:ADDR_LSB], {ADDR_LSB{1'b0}}} : n_rs_addr[rs_pick][ADDR_MASK_W-1:0];
+                            n_rv    = 1'b1;
+                            n_rid   = (flt_corrupt_rid_q && (n_rs_beat[rs_pick] == flt_rid_beat_q)) ? (n_rs_id[rs_pick] ^ flt_rid_xor_q) : n_rs_id[rs_pick];
+                            if (flt_corrupt_rid_q && (n_rs_beat[rs_pick] == flt_rid_beat_q)) flt_corrupt_rid_q <= 1'b0;
+                            n_rdata = '0;
                             for (b_lane = 0; b_lane < STRB_WIDTH; b_lane = b_lane + 1) begin
                                 n_rdata[b_lane*8 +: 8] = ram[rb + b_lane];
                             end
-                            n_rresp    = force_rresp_i;
-                            if (flt_early_rlast_q && (flt_early_beat_q == 0)) begin
+                            n_rresp = force_rresp_i;
+                            if (flt_early_rlast_q && (n_rs_beat[rs_pick] == flt_early_beat_q)) begin
                                 n_rl              = 1'b1;
                                 flt_early_rlast_q <= 1'b0;
-                            end else if (flt_missing_rlast_q && (arq_len[n_ar_rd] == 8'd0)) begin
+                            end else if (flt_missing_rlast_q && (n_rs_rem[rs_pick] == 8'd0)) begin
                                 n_rl                = 1'b0;
                                 flt_missing_rlast_q <= 1'b0;
                             end else begin
-                                n_rl = (arq_len[n_ar_rd] == 8'd0);
+                                n_rl = (n_rs_rem[rs_pick] == 8'd0);
                             end
-                            rd_beat_idx_q <= 1;
-                            n_ar_rd    = (n_ar_rd + 1) % Q_DEPTH;
-                            n_ar_cnt   = n_ar_cnt - 1;
+
+                            rd_beat_idx_q <= n_rs_beat[rs_pick] + 1;
+                            if (n_rs_rem[rs_pick] == 8'd0) begin
+                                n_rs_act[rs_pick] = 1'b0;
+                            end else begin
+                                na_tmp              = axi_vip_next_addr({20'd0, n_rs_addr[rs_pick][11:0]}, n_rs_size[rs_pick], n_rs_burst[rs_pick], n_rs_len[rs_pick]);
+                                n_rs_addr[rs_pick]  = {n_rs_addr[rs_pick][ADDR_WIDTH-1:12], na_tmp[11:0]};
+                                n_rs_rem[rs_pick]   = n_rs_rem[rs_pick] - 8'd1;
+                                n_rs_beat[rs_pick]  = n_rs_beat[rs_pick] + 1;
+                            end
+                            n_rs_rr = (rs_pick + 1) % max_rs;
                         end
                     end
                 end
@@ -555,8 +626,17 @@ module axi4_slave_bfm #(
             cur_w_loaded <= n_cur_w_loaded;
             bvalid_q     <= n_bv; bid_q <= n_bid; bresp_q <= n_bresp;
             rvalid_q     <= n_rv; rid_q <= n_rid; rdata_q <= n_rdata; rresp_q <= n_rresp; rlast_q <= n_rl;
-            rd_act_q     <= n_rd_act; rd_id_q <= n_rd_id; rd_addr_q <= n_rd_addr;
-            rd_rem_q     <= n_rd_rem; rd_len_q <= n_rd_len; rd_size_q <= n_rd_size; rd_burst_q <= n_rd_burst;
+            rslot_rr_q   <= n_rs_rr;
+            for (rs_i = 0; rs_i < R_SLOTS; rs_i = rs_i + 1) begin
+                rslot_act[rs_i]   <= n_rs_act[rs_i];
+                rslot_id[rs_i]    <= n_rs_id[rs_i];
+                rslot_addr[rs_i]  <= n_rs_addr[rs_i];
+                rslot_rem[rs_i]   <= n_rs_rem[rs_i];
+                rslot_len[rs_i]   <= n_rs_len[rs_i];
+                rslot_size[rs_i]  <= n_rs_size[rs_i];
+                rslot_burst[rs_i] <= n_rs_burst[rs_i];
+                rslot_beat[rs_i]  <= n_rs_beat[rs_i];
+            end
         end
     end
 

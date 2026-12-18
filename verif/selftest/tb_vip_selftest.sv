@@ -93,8 +93,9 @@ module tb_vip_selftest;
     logic                a4_bvalid, a4_bready, a4_arvalid, a4_arready, a4_rlast, a4_rvalid, a4_rready;
     logic [DATA_W-1:0]   a4_wdata, a4_rdata;
     logic [STRB_W-1:0]   a4_wstrb;
-    logic [31:0]         a4_mon_err, scb_err, scb_wr_cnt, scb_rd_cnt;
+    logic [31:0]         a4_mon_err, a4_mon_ooo_err, scb_err, scb_wr_cnt, scb_rd_cnt;
     logic                a4_xpc_err;
+    logic                a4_in_order_en;
 
     axi4_master_bfm #(.AXI_ID_WIDTH(AXI_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W)) u_a4_m (
         .clk_i(clk), .rstn_i(rstn), .mode_i(a4_m_mode),
@@ -125,8 +126,8 @@ module tb_vip_selftest;
         .s_axi_rvalid(a4_rvalid), .s_axi_rready(a4_rready)
     );
 
-    axi4_protocol_monitor #(.AXI_ID_WIDTH(AXI_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W)) u_a4_mon (
-        .clk_i(clk), .rstn_i(rstn), .enable_i(1'b1),
+    axi4_protocol_monitor #(.AXI_ID_WIDTH(AXI_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W), .CHECK_IN_ORDER_ID(1'b1)) u_a4_mon (
+        .clk_i(clk), .rstn_i(rstn), .enable_i(a4_in_order_en),
         .awid(a4_awid), .awaddr(a4_awaddr), .awlen(a4_awlen), .awsize(a4_awsize), .awburst(a4_awburst),
         .awlock(a4_awlock), .awcache(a4_awcache), .awprot(a4_awprot), .awvalid(a4_awvalid), .awready(a4_awready),
         .wdata(a4_wdata), .wstrb(a4_wstrb), .wlast(a4_wlast), .wvalid(a4_wvalid), .wready(a4_wready),
@@ -135,6 +136,18 @@ module tb_vip_selftest;
         .arlock(a4_arlock), .arcache(a4_arcache), .arprot(a4_arprot), .arvalid(a4_arvalid), .arready(a4_arready),
         .rid(a4_rid), .rdata(a4_rdata), .rresp(a4_rresp), .rlast(a4_rlast), .rvalid(a4_rvalid), .rready(a4_rready),
         .err_count_o(a4_mon_err)
+    );
+
+    axi4_protocol_monitor #(.AXI_ID_WIDTH(AXI_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W), .CHECK_IN_ORDER_ID(1'b0)) u_a4_mon_ooo (
+        .clk_i(clk), .rstn_i(rstn), .enable_i(1'b1),
+        .awid(a4_awid), .awaddr(a4_awaddr), .awlen(a4_awlen), .awsize(a4_awsize), .awburst(a4_awburst),
+        .awlock(a4_awlock), .awcache(a4_awcache), .awprot(a4_awprot), .awvalid(a4_awvalid), .awready(a4_awready),
+        .wdata(a4_wdata), .wstrb(a4_wstrb), .wlast(a4_wlast), .wvalid(a4_wvalid), .wready(a4_wready),
+        .bid(a4_bid), .bresp(a4_bresp), .bvalid(a4_bvalid), .bready(a4_bready),
+        .arid(a4_arid), .araddr(a4_araddr), .arlen(a4_arlen), .arsize(a4_arsize), .arburst(a4_arburst),
+        .arlock(a4_arlock), .arcache(a4_arcache), .arprot(a4_arprot), .arvalid(a4_arvalid), .arready(a4_arready),
+        .rid(a4_rid), .rdata(a4_rdata), .rresp(a4_rresp), .rlast(a4_rlast), .rvalid(a4_rvalid), .rready(a4_rready),
+        .err_count_o(a4_mon_ooo_err)
     );
 
     axi_scoreboard #(.MEM_BYTES(MEM_BYTES), .AXI_ID_WIDTH(AXI_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W), .NAME("VIP_SCB")) u_scb (
@@ -162,13 +175,13 @@ module tb_vip_selftest;
         .pc_status_o(), .pc_asserted_o(), .pc_err_o(a4_xpc_err)
     );
 
-    int          err_cnt, num_txns, m, s, t, b, n_beats;
+    int          err_cnt, num_txns, m, s, t, b, n_beats, pipe_cyc, p_i;
     logic [31:0] seed_val, rng, wdata, rdata, exp_w, addr, baddr;
     logic [3:0]  id, bid_got;
     logic [7:0]  len;
     logic [2:0]  size;
     logic [1:0]  burst, resp;
-    logic        ok, id_last_ok;
+    logic        ok, id_last_ok, ord_ok;
 
     initial begin
         err_cnt        = 0;
@@ -182,6 +195,7 @@ module tb_vip_selftest;
         al_force_bresp = 2'b00;            al_force_rresp = 2'b00;
         a4_m_mode      = AXI_M_CONCURRENT; a4_s_mode      = AXI_S_DEFAULT_RDY;
         a4_force_bresp = 2'b00;            a4_force_rresp = 2'b00;
+        a4_in_order_en = 1'b1;
         rstn           = 1'b0;
 
         u_al_m.set_seed(seed_val ^ 32'h0102_0304);
@@ -320,13 +334,82 @@ module tb_vip_selftest;
             end
         end
 
+        // Suite C: ASIC Idle-'X' Payload Torture, Delayed-W, Pipelined Checked OOO & R-Interleaving
+        u_al_m.set_idle_x(1'b1);
+        u_al_s.set_idle_x(1'b1);
+        u_a4_m.set_idle_x(1'b1);
+        u_a4_s.set_idle_x(1'b1);
+
+        al_m_mode = AXI_M_CONCURRENT;
+        al_s_mode = AXI_S_DEFAULT_RDY;
+        u_al_m.write_delayed_w(32'h0000_00C0, 32'hDEAD_C0DE, 4'hF, 3'd0, 4, resp, ok);
+        if (!ok || resp !== 2'b00) begin
+            $display("[FAIL] Suite C AXIL delayed-W + idle-X WR failed ok=%0b resp=%0b", ok, resp);
+            err_cnt = err_cnt + 1;
+        end
+        u_al_m.read(32'h0000_00C0, 3'd0, rdata, resp, ok);
+        if (!ok || resp !== 2'b00 || rdata !== 32'hDEAD_C0DE) begin
+            $display("[FAIL] Suite C AXIL idle-X RD got=0x%08h exp=0xDEAD_C0DE", rdata);
+            err_cnt = err_cnt + 1;
+        end
+
+        a4_in_order_en = 1'b0;
+        a4_m_mode      = AXI_M_CONCURRENT;
+        a4_s_mode      = AXI_S_DEFAULT_RDY;
+        u_a4_s.set_r_interleave(1'b1);
+
+        // 4 pipelined writes (delayed W by 3 cycles) + 4 interleaved reads across distinct IDs
+        for (p_i = 0; p_i < 4; p_i = p_i + 1) begin
+            addr = 32'h0000_0400 + (p_i * 32'h20);
+            u_a4_m.set_pipe_desc_ex(p_i, 4'(p_i + 1), addr, 8'd3, 3'd2, 2'b01, 3'd0, 2'b00);
+            for (b = 0; b < 4; b = b + 1) begin
+                u_a4_m.tx_wdata[p_i*4 + b] = 32'h5100_0000 | (p_i << 8) | b;
+                u_a4_m.tx_wstrb[p_i*4 + b] = 4'hF;
+                u_scb.gold_write_beat(addr + (b * 4), u_a4_m.tx_wdata[p_i*4 + b], 4'hF);
+            end
+        end
+        u_a4_m.write_bursts_pipelined_checked(4, 3, pipe_cyc, ord_ok, ok);
+        if (!ok || !ord_ok) begin
+            $display("[FAIL] Suite C AXI4 pipelined delayed-W failed ok=%0b ord_ok=%0b", ok, ord_ok);
+            err_cnt = err_cnt + 1;
+        end
+
+        u_a4_m.read_bursts_pipelined_checked(4, pipe_cyc, ord_ok, ok);
+        if (!ok || !ord_ok) begin
+            $display("[FAIL] Suite C AXI4 interleaved RD failed ok=%0b ord_ok=%0b", ok, ord_ok);
+            err_cnt = err_cnt + 1;
+        end
+        for (p_i = 0; p_i < 4; p_i = p_i + 1) begin
+            addr = 32'h0000_0400 + (p_i * 32'h20);
+            for (b = 0; b < 4; b = b + 1) begin
+                if (u_a4_m.get_rx_data(p_i*4 + b) !== u_scb.gold_read_word(addr + (b * 4))) begin
+                    $display("[FAIL] Suite C interleaved RD data desc=%0d b=%0d got=0x%08h exp=0x%08h",
+                             p_i, b, u_a4_m.get_rx_data(p_i*4 + b), u_scb.gold_read_word(addr + (b * 4)));
+                    err_cnt = err_cnt + 1;
+                end
+            end
+        end
+
+        // Same-ID ordering check under active R-interleaving (ID=5, ID=6, ID=5, ID=7)
+        u_a4_m.set_pipe_desc_ex(0, 4'h5, 32'h0000_0400, 8'd1, 3'd2, 2'b01, 3'd0, 2'b00);
+        u_a4_m.set_pipe_desc_ex(1, 4'h6, 32'h0000_0420, 8'd1, 3'd2, 2'b01, 3'd0, 2'b00);
+        u_a4_m.set_pipe_desc_ex(2, 4'h5, 32'h0000_0440, 8'd1, 3'd2, 2'b01, 3'd0, 2'b00);
+        u_a4_m.set_pipe_desc_ex(3, 4'h7, 32'h0000_0460, 8'd1, 3'd2, 2'b01, 3'd0, 2'b00);
+        u_a4_m.read_bursts_pipelined_checked(4, pipe_cyc, ord_ok, ok);
+        if (!ok || !ord_ok ||
+            (u_a4_m.get_rx_data(0) !== u_scb.gold_read_word(32'h0000_0400)) ||
+            (u_a4_m.get_rx_data(4) !== u_scb.gold_read_word(32'h0000_0440))) begin
+            $display("[FAIL] Suite C same-ID R-interleave ordering failed ok=%0b ord_ok=%0b", ok, ord_ok);
+            err_cnt = err_cnt + 1;
+        end
+
         repeat (8) @(posedge clk);
         u_scb.verify_all_mem("VIP_SELFTEST", err_cnt);
         u_scb.verify_quiescent("VIP_SELFTEST", err_cnt);
 
-        if (al_mon_err != 0 || a4_mon_err != 0 || scb_err != 0 || al_xpc_err || a4_xpc_err) begin
-            $display("[FAIL] VIP Monitors/PC reported errors: al_mon=%0d a4_mon=%0d scb=%0d al_xpc=%0b a4_xpc=%0b",
-                     al_mon_err, a4_mon_err, scb_err, al_xpc_err, a4_xpc_err);
+        if (al_mon_err != 0 || a4_mon_err != 0 || a4_mon_ooo_err != 0 || scb_err != 0 || al_xpc_err || a4_xpc_err) begin
+            $display("[FAIL] VIP Monitors/PC reported errors: al_mon=%0d a4_mon=%0d a4_ooo=%0d scb=%0d al_xpc=%0b a4_xpc=%0b",
+                     al_mon_err, a4_mon_err, a4_mon_ooo_err, scb_err, al_xpc_err, a4_xpc_err);
             err_cnt = err_cnt + 1;
         end
 

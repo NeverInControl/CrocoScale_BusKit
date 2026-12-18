@@ -42,6 +42,8 @@ $RepoRoot  = Split-Path -Parent $KitRoot
 $PkgDir    = Join-Path $KitRoot "pkg"
 if (-not $WorkDir) {
     $WorkDir = Join-Path $KitRoot "build\xsim_$Top"
+} else {
+    $WorkDir = [System.IO.Path]::GetFullPath($WorkDir)
 }
 
 if (Test-Path $WorkDir) { Remove-Item -Recurse -Force $WorkDir }

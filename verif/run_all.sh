@@ -56,6 +56,9 @@ if [[ "$RUN_SIM" -eq 1 ]]; then
     bash "$RUN_IVERILOG" --top tb_axi4_cdc_template \
         --files "$VERIF_DIR/templates/tb_axi4_cdc_template.sv"
 
+    bash "$RUN_IVERILOG" --top tb_axi4_crossbar_template \
+        --files "$VERIF_DIR/templates/tb_axi4_crossbar_template.sv"
+
     bash "$RUN_IVERILOG" --top tb_watchdogs_exhaustive \
         --files \
             "$REPO_ROOT/rtl/axi4/watchdog/axi_watchdog_master_monitor.sv" \

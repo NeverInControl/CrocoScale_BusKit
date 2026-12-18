@@ -59,7 +59,7 @@ module tb_axil_dut_template;
     assign ds_araddr  = us_araddr;  assign ds_arprot  = us_arprot;  assign ds_arvalid = us_arvalid; assign us_arready = ds_arready;
     assign us_rdata   = ds_rdata;   assign us_rresp   = ds_rresp;   assign us_rvalid  = ds_rvalid;  assign ds_rready  = us_rready;
 
-    axil_master_bfm #(.ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W)) u_mst (
+    axil_master_bfm #(.ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W), .IDLE_X_PAYLOAD(1'b1)) u_mst (
         .clk_i(clk), .rstn_i(rstn), .mode_i(m_mode),
         .m_axil_awaddr(us_awaddr), .m_axil_awprot(us_awprot), .m_axil_awvalid(us_awvalid), .m_axil_awready(us_awready),
         .m_axil_wdata(us_wdata), .m_axil_wstrb(us_wstrb), .m_axil_wvalid(us_wvalid), .m_axil_wready(us_wready),
@@ -68,7 +68,7 @@ module tb_axil_dut_template;
         .m_axil_rdata(us_rdata), .m_axil_rresp(us_rresp), .m_axil_rvalid(us_rvalid), .m_axil_rready(us_rready)
     );
 
-    axil_slave_bfm #(.ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W), .MEM_WORDS(256)) u_slv (
+    axil_slave_bfm #(.ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W), .MEM_WORDS(256), .IDLE_X_PAYLOAD(1'b1)) u_slv (
         .clk_i(clk), .rstn_i(rstn), .mode_i(s_mode),
         .force_bresp_i(force_bresp), .force_rresp_i(force_rresp),
         .s_axil_awaddr(ds_awaddr), .s_axil_awprot(ds_awprot), .s_axil_awvalid(ds_awvalid), .s_axil_awready(ds_awready),
@@ -160,6 +160,14 @@ module tb_axil_dut_template;
                 end
             end
         end
+
+        // Delayed-W write check (exposes BVALID-before-W hazards in AXIL interconnects/bridges)
+        m_mode = AXI_M_CONCURRENT;
+        s_mode = AXI_S_DEFAULT_RDY;
+        u_mst.write_delayed_w(32'h0000_00F0, 32'hA110_CAFE, 4'hF, 3'd0, 6, resp, ok);
+        if (!ok || resp !== 2'b00) err_cnt = err_cnt + 1;
+        u_mst.read(32'h0000_00F0, 3'd0, rdata, resp, ok);
+        if (!ok || resp !== 2'b00 || rdata !== 32'hA110_CAFE) err_cnt = err_cnt + 1;
 
         m_mode = AXI_M_RANDOM;
         s_mode = AXI_S_RANDOM;

@@ -48,6 +48,11 @@ $Suites = @(
         XPC   = $UseXPC
     },
     @{
+        Name  = "tb_axi4_crossbar_template"
+        Files = @("$VerifDir\templates\tb_axi4_crossbar_template.sv")
+        XPC   = $UseXPC
+    },
+    @{
         Name  = "tb_decoupler_all_roles"
         Files = @(
             "$RepoRoot\rtl\common\security\pmp_math.sv",
