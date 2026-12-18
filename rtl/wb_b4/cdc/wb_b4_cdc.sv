@@ -176,9 +176,9 @@ module wb_b4_cdc #(
             if (isolate_wb || clr_wb || resp_timeout_fire_q) begin
                 discard_cnt_q <= '0;
             end else if (!s_wb_cyc_i && !err_drain_mode_q && (outstanding_cnt_q != '0)) begin
-                discard_cnt_q <= discard_cnt_q + outstanding_cnt_q - (resp_discarded ? 1'b1 : 1'b0);
+                discard_cnt_q <= discard_cnt_q + outstanding_cnt_q - {{(CNT_W-1){1'b0}}, resp_discarded};
             end else if (resp_discarded) begin
-                discard_cnt_q <= discard_cnt_q - 1'b1;
+                discard_cnt_q <= discard_cnt_q - CNT_W'(1);
             end
 
             if (!s_wb_cyc_i) begin

@@ -52,7 +52,7 @@ module cdc_fifo_gray_clearable #(
 `endif
 
     wire               do_write    = wr_en_i && !full_o && !isolate_wr_i && !clr_wr_i;
-    wire  [PTR_W-1:0]  wptr_bin_d  = wptr_bin_q + (do_write ? 1'b1 : 1'b0);
+    wire  [PTR_W-1:0]  wptr_bin_d  = wptr_bin_q + {{(PTR_W-1){1'b0}}, do_write};
     wire  [PTR_W-1:0]  wptr_gray_d = (wptr_bin_d >> 1) ^ wptr_bin_d;
 
     always_ff @(posedge clk_wr_i) begin
@@ -103,7 +103,7 @@ module cdc_fifo_gray_clearable #(
 `endif
 
     wire              do_read     = rd_en_i && !empty_o && !isolate_rd_i && !clr_rd_i;
-    wire  [PTR_W-1:0] rptr_bin_d  = rptr_bin_q + (do_read ? 1'b1 : 1'b0);
+    wire  [PTR_W-1:0] rptr_bin_d  = rptr_bin_q + {{(PTR_W-1){1'b0}}, do_read};
     wire  [PTR_W-1:0] rptr_gray_d = (rptr_bin_d >> 1) ^ rptr_bin_d;
 
     always_ff @(posedge clk_rd_i) begin
