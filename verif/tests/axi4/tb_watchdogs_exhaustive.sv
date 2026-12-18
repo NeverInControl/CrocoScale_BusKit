@@ -7,9 +7,11 @@
           and illegal out-of-lane WSTRB injections).
        2. Standalone ALLOW_EARLY_W=1 W-before-AW legal bursts (0 false faults)
           + early-W length mismatch detection.
-       3. Zero-cycle combinational slave BVALID (same cycle as AW+WLAST) and
-          RVALID (same cycle as AR) on BOTH axi_watchdog_slave_monitor and
-          axil_watchdog_slave_monitor (0 false unsolicited/BID/RID/RLAST faults!).
+       3. Strict AMBA §A3.3.1 response ordering: illegal 0-cycle same-edge
+          BVALID (same cycle as AW+WLAST) and RVALID (same cycle as AR) must
+          fire unsolicited/BID/RID/RLAST faults, while legal >=1-cycle and
+          back-to-back pipelined responses on both axi_watchdog_slave_monitor
+          and axil_watchdog_slave_monitor must produce 0 false faults.
        4. Forbidden EXOKAY (2'b01) response detection on AXIL & non-exclusive AXI4.
        5. Registered PAYLOAD_STABILITY detection on all 4 watchdogs.
        6. WATCHDOG_LIMIT == 0 safe disable (0 false timeout fires).
@@ -293,7 +295,7 @@ module tb_watchdogs_exhaustive;
         idle_all(); repeat (2) @(posedge clk);
         if (!hit_wstrb) begin $display("[FAIL][2c] Missed illegal WRAP beat-1 WSTRB"); errs = errs + 1; end
 
-        // 3. Zero-Cycle Combinational Slave BVALID (same cycle as AW+WLAST) & RVALID (same cycle as AR) -> ZERO false faults!
+        // 3a. Illegal 0-cycle same-edge BVALID (with AW+WLAST) & RVALID (with AR) -> MUST fault (AMBA §A3.3.1)!
         clear_pulse();
         m_awv <= 1'b1; m_awr <= 1'b1; m_awid <= 4'h5; m_awaddr <= 32'h0000_0010; m_awlen <= 8'd0; m_awsize <= 3'd2; m_awburst <= 2'b01;
         m_wv  <= 1'b1; m_wr  <= 1'b1; m_wstrb <= 4'hF; m_wl <= 1'b1;
@@ -301,10 +303,36 @@ module tb_watchdogs_exhaustive;
         m_arv <= 1'b1; m_arr <= 1'b1; m_arid <= 4'h6; m_araddr <= 32'h0000_0020; m_arlen <= 8'd0; m_arsize <= 3'd2; m_arburst <= 2'b01;
         m_rv  <= 1'b1; m_rr  <= 1'b1; m_rl <= 1'b1; s_rid <= 4'h6; s_rdata <= 32'h1234_5678; s_rresp <= 2'b00;
         @(posedge clk);
+        if (!s_fbid || !s_frid || !s_frlast) begin
+            $display("[FAIL][3a] Pre-commit checker missed illegal same-cycle B/R! id=%b/%b/%b", s_fbid, s_frid, s_frlast);
+            errs = errs + 1;
+        end
+        idle_all();
+        repeat (3) @(posedge clk);
+        if (!hit_uns_w || !hit_uns_r || !hit_l_uns_w || !hit_l_uns_r) begin
+            $display("[FAIL][3a] Missed illegal same-cycle B/R! uns=%b/%b l_uns=%b/%b",
+                     hit_uns_w, hit_uns_r, hit_l_uns_w, hit_l_uns_r);
+            errs = errs + 1;
+        end
+
+        // 3b. Legal 1-cycle-latency & back-to-back pipelined BVALID/RVALID -> ZERO false faults!
+        clear_pulse();
+        m_awv <= 1'b1; m_awr <= 1'b1; m_awid <= 4'h5; m_awaddr <= 32'h0000_0010; m_awlen <= 8'd0; m_awsize <= 3'd2; m_awburst <= 2'b01;
+        m_wv  <= 1'b1; m_wr  <= 1'b1; m_wstrb <= 4'hF; m_wl <= 1'b1;
+        m_arv <= 1'b1; m_arr <= 1'b1; m_arid <= 4'h6; m_araddr <= 32'h0000_0020; m_arlen <= 8'd0; m_arsize <= 3'd2; m_arburst <= 2'b01;
+        @(posedge clk);
+        // Next cycle: return TX#1 B/R simultaneously with pipelined TX#2 AW+WLAST/AR
+        m_awid <= 4'h9; m_arid <= 4'hA;
+        m_bv  <= 1'b1; m_br  <= 1'b1; s_bid <= 4'h5; s_bresp <= 2'b00;
+        m_rv  <= 1'b1; m_rr  <= 1'b1; m_rl <= 1'b1; s_rid <= 4'h6; s_rdata <= 32'h1234_5678; s_rresp <= 2'b00;
+        @(posedge clk);
+        m_awv <= 1'b0; m_awr <= 1'b0; m_wv <= 1'b0; m_wr <= 1'b0; m_arv <= 1'b0; m_arr <= 1'b0;
+        s_bid <= 4'h9; s_rid <= 4'hA;
+        @(posedge clk);
         idle_all();
         repeat (3) @(posedge clk);
         if (hit_uns_w || hit_uns_r || hit_l_uns_w || hit_l_uns_r || s_fbid || s_frid || s_frlast) begin
-            $display("[FAIL][3] Zero-cycle combinational slave caused false fault! uns=%b/%b l_uns=%b/%b id=%b/%b/%b",
+            $display("[FAIL][3b] Legal 1-cycle pipelined slave caused false fault! uns=%b/%b l_uns=%b/%b id=%b/%b/%b",
                      hit_uns_w, hit_uns_r, hit_l_uns_w, hit_l_uns_r, s_fbid, s_frid, s_frlast);
             errs = errs + 1;
         end
@@ -312,8 +340,10 @@ module tb_watchdogs_exhaustive;
         // 4. Forbidden EXOKAY (2'b01) response detection
         clear_pulse();
         m_awv <= 1'b1; m_awr <= 1'b1; m_awid <= 4'h7; m_wv <= 1'b1; m_wr <= 1'b1; m_wl <= 1'b1;
-        m_bv  <= 1'b1; m_br  <= 1'b1; s_bid <= 4'h7; s_bresp <= 2'b01; // EXOKAY!
         m_arv <= 1'b1; m_arr <= 1'b1; m_arid <= 4'h8; m_arlen <= 8'd0;
+        @(posedge clk);
+        m_awv <= 1'b0; m_awr <= 1'b0; m_wv <= 1'b0; m_wr <= 1'b0; m_arv <= 1'b0; m_arr <= 1'b0;
+        m_bv  <= 1'b1; m_br  <= 1'b1; s_bid <= 4'h7; s_bresp <= 2'b01; // EXOKAY!
         m_rv  <= 1'b1; m_rr  <= 1'b1; m_rl <= 1'b1; s_rid <= 4'h8; s_rresp <= 2'b01; // EXOKAY!
         @(posedge clk); idle_all(); repeat (2) @(posedge clk);
         if (!hit_ex_w || !hit_ex_r) begin
@@ -331,7 +361,7 @@ module tb_watchdogs_exhaustive;
         if (!hit_unst_m) begin $display("[FAIL][5] Missed AW payload mutation"); errs = errs + 1; end
 
         if (errs == 0) begin
-            $display("[PASS] tb_watchdogs_exhaustive passed ALL narrow/unaligned WSTRB, early-W, 0-cycle B/R, EXOKAY, stability & LIMIT=0 checks!");
+            $display("[PASS] tb_watchdogs_exhaustive passed ALL narrow/unaligned WSTRB, early-W, strict §A3.3.1 B/R, EXOKAY, stability & LIMIT=0 checks!");
         end else begin
             $display("[FAIL] tb_watchdogs_exhaustive failed with %0d error(s)", errs);
             $fatal(1, "tb_watchdogs_exhaustive failed");

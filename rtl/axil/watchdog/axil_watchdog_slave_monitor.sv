@@ -4,8 +4,8 @@
    Description:
      AXI4-Lite Slave protocol and liveness watchdog monitor with 1-cycle
      fabric-edge handshake snapshot FFs (~2 gates from bus pins):
-       - AMBA §A3.3.1 zero-cycle same-cycle BVALID/RVALID compliant (no false
-         unsolicited response faults on combinational slaves).
+       - Strict AMBA §A3.3.1 response ordering: rejects unsolicited and illegal
+         same-cycle BVALID (on AW+W edge) and RVALID (on AR edge).
        - AMBA AXI4-Lite §B1.1.1 forbidden EXOKAY (2'b01) response detector
          (ENABLE_EXOKAY_CHECK = 1'b1).
        - Registered payload stability outputs (zero live input-to-output cone)
@@ -161,11 +161,9 @@ module axil_watchdog_slave_monitor #(
             end
 
             if (ENABLE_UNSOLICITED_CHECK) begin : gen_unsolicited
-                // AMBA §A3.3.1 allows 0-cycle BVALID on same cycle as AW+W, and RVALID on same cycle as AR
-                wire b_avail = (b_owed_q != OWED_ZERO) || wr_tx_completed;
-                wire r_avail = (r_owed_q != OWED_ZERO) || ar_fire;
-                assign fault_unsolicited_w_o = !clear_i && snap_b_v_q && !b_avail;
-                assign fault_unsolicited_r_o = !clear_i && snap_r_v_q && !r_avail;
+                // AMBA §A3.3.1 requires BVALID strictly after prior-cycle AW+W, and RVALID strictly after prior-cycle AR
+                assign fault_unsolicited_w_o = !clear_i && snap_b_v_q && (b_owed_q == OWED_ZERO);
+                assign fault_unsolicited_r_o = !clear_i && snap_r_v_q && (r_owed_q == OWED_ZERO);
             end else begin : gen_no_unsolicited
                 assign fault_unsolicited_w_o = 1'b0;
                 assign fault_unsolicited_r_o = 1'b0;

@@ -3,11 +3,12 @@
    Library: CrocoScale_BusKit (rtl/axi4/watchdog)
    Description:
      AXI4-Full Slave protocol and liveness watchdog monitor with decoupled
-     timing boundaries and zero-cycle slave AMBA §A3.3.1 compliance:
-       - Same-cycle zero-latency BVALID (with AW+WLAST) and RVALID (with AR)
-         are cleanly accepted without false unsolicited-response faults.
-       - Pre-commit BID / RID / RLAST framing checker supports both registered
-         decoupler taps and zero-cycle standalone slaves cleanly.
+     timing boundaries and strict AMBA §A3.3.1 response ordering:
+       - Rejects unsolicited and illegal same-cycle BVALID (on AW+WLAST edge)
+         and RVALID (on AR edge); responses must arrive on a strictly subsequent
+         clock cycle after their request handshakes complete.
+       - Pre-commit BID / RID / RLAST framing checker compares against prior
+         accepted transactions in the expectation FIFO.
        - Optional forbidden-EXOKAY check for non-exclusive slaves.
        - Registered payload stability outputs (zero live input-to-output cone)
          and safe WATCHDOG_LIMIT == 0 guarding.
@@ -79,7 +80,7 @@ module axi_watchdog_slave_monitor #(
 );
 
     // -------------------------------------------------------------------------
-    // Pre-Commit Slave BID / RID / RLAST Framing Checker (Pure FF Tap & 0-Cycle Safe)
+    // Pre-Commit Slave BID / RID / RLAST Framing Checker (Strict AMBA §A3.3.1)
     // -------------------------------------------------------------------------
     generate
         if (ENABLE_ID_RLAST_CHECK) begin : gen_id_rlast
@@ -97,25 +98,20 @@ module axi_watchdog_slave_monitor #(
             logic [CNT_W-1:0]                        exp_r_cnt_q;
             logic [7:0]                              exp_r_rem_q;
 
-            wire [PTR_W-1:0]        exp_r_rd_next = (exp_r_rd_q == PTR_W'(FIFO_DEPTH - 1)) ? '0 : (exp_r_rd_q + PTR_W'(1));
-            wire                    exp_b_has     = (exp_b_cnt_q != '0);
-            wire                    exp_r_has     = (exp_r_cnt_q != '0);
-            wire                    exp_b_full    = (exp_b_cnt_q == CNT_W'(FIFO_DEPTH));
-            wire                    exp_r_full    = (exp_r_cnt_q == CNT_W'(FIFO_DEPTH));
+            wire [PTR_W-1:0] exp_r_rd_next = (exp_r_rd_q == PTR_W'(FIFO_DEPTH - 1)) ? '0 : (exp_r_rd_q + PTR_W'(1));
+            wire             exp_b_has     = (exp_b_cnt_q != '0);
+            wire             exp_r_has     = (exp_r_cnt_q != '0);
+            wire             exp_b_full    = (exp_b_cnt_q == CNT_W'(FIFO_DEPTH));
+            wire             exp_r_full    = (exp_r_cnt_q == CNT_W'(FIFO_DEPTH));
+            wire             exp_r_more    = (FIFO_DEPTH > 1) && (exp_r_cnt_q > CNT_W'(1));
 
-            wire                    eff_b_has     = exp_b_has || chk_aw_accept;
-            wire [AXI_ID_WIDTH-1:0] eff_b_id      = exp_b_has ? exp_b_id_q[exp_b_rd_q] : chk_aw_id;
-            wire                    eff_r_has     = exp_r_has || chk_ar_accept;
-            wire [AXI_ID_WIDTH-1:0] eff_r_id      = exp_r_has ? exp_r_id_q[exp_r_rd_q] : chk_ar_id;
-            wire [7:0]              eff_r_rem     = exp_r_has ? exp_r_rem_q            : chk_ar_len;
-
-            wire b_err   = !clear_i && chk_b_valid && (!eff_b_has || (chk_b_id != eff_b_id));
-            wire rid_err = !clear_i && chk_r_valid && (!eff_r_has || (chk_r_id != eff_r_id));
-            wire rls_err = !clear_i && chk_r_valid && (!eff_r_has || (chk_r_last != (eff_r_rem == 8'd0)));
+            wire b_err   = !clear_i && chk_b_valid && (!exp_b_has || (chk_b_id != exp_b_id_q[exp_b_rd_q]));
+            wire rid_err = !clear_i && chk_r_valid && (!exp_r_has || (chk_r_id != exp_r_id_q[exp_r_rd_q]));
+            wire rls_err = !clear_i && chk_r_valid && (!exp_r_has || (chk_r_last != (exp_r_rem_q == 8'd0)));
             wire b_abort = SQUASH_ON_PRECOMMIT_ERR && b_err;
             wire r_abort = SQUASH_ON_PRECOMMIT_ERR && (rid_err || rls_err);
-            wire b_pop   = chk_b_accept || (b_abort && eff_b_has);
-            wire r_pop   = (chk_r_accept && eff_r_has && (eff_r_rem == 8'd0)) || r_abort;
+            wire b_pop   = (chk_b_accept || b_abort) && exp_b_has;
+            wire r_pop   = (chk_r_accept && exp_r_has && (exp_r_rem_q == 8'd0)) || r_abort;
 
             always_ff @(posedge clk_i or negedge rstn_i) begin
                 if (!rstn_i) begin
@@ -142,13 +138,11 @@ module axi_watchdog_slave_monitor #(
                             end
                         end
                         2'b11: begin
-                            // If exp_b_has, simultaneous push+pop replaces one entry; if !exp_b_has (0-cycle B), count stays 0
-                            if (exp_b_has) begin
-                                exp_b_id_q[exp_b_wr_q] <= chk_aw_id;
-                                if (FIFO_DEPTH > 1) begin
-                                    exp_b_wr_q <= (exp_b_wr_q == PTR_W'(FIFO_DEPTH - 1)) ? '0 : (exp_b_wr_q + PTR_W'(1));
-                                    exp_b_rd_q <= (exp_b_rd_q == PTR_W'(FIFO_DEPTH - 1)) ? '0 : (exp_b_rd_q + PTR_W'(1));
-                                end
+                            // Simultaneous pop of prior head and push of new tail keeps count unchanged
+                            exp_b_id_q[exp_b_wr_q] <= chk_aw_id;
+                            if (FIFO_DEPTH > 1) begin
+                                exp_b_wr_q <= (exp_b_wr_q == PTR_W'(FIFO_DEPTH - 1)) ? '0 : (exp_b_wr_q + PTR_W'(1));
+                                exp_b_rd_q <= (exp_b_rd_q == PTR_W'(FIFO_DEPTH - 1)) ? '0 : (exp_b_rd_q + PTR_W'(1));
                             end
                         end
                         default: ;
@@ -168,7 +162,7 @@ module axi_watchdog_slave_monitor #(
                                     if (FIFO_DEPTH > 1) exp_r_wr_q <= (exp_r_wr_q == PTR_W'(FIFO_DEPTH - 1)) ? '0 : (exp_r_wr_q + PTR_W'(1));
                                     exp_r_cnt_q <= exp_r_cnt_q + CNT_W'(1);
                                     if (!exp_r_has) begin
-                                        exp_r_rem_q <= (chk_r_accept && (chk_ar_len != 8'd0)) ? (chk_ar_len - 8'd1) : chk_ar_len;
+                                        exp_r_rem_q <= chk_ar_len;
                                     end
                                 end
                                 if (exp_r_has && chk_r_accept && (exp_r_rem_q != 8'd0)) begin
@@ -179,24 +173,22 @@ module axi_watchdog_slave_monitor #(
                                 if (exp_r_has) begin
                                     if (FIFO_DEPTH > 1) exp_r_rd_q <= exp_r_rd_next;
                                     exp_r_cnt_q <= exp_r_cnt_q - CNT_W'(1);
-                                    if (exp_r_cnt_q > CNT_W'(1)) exp_r_rem_q <= exp_r_len_q[exp_r_rd_next];
-                                    else                         exp_r_rem_q <= 8'd0;
+                                    if (exp_r_more) exp_r_rem_q <= exp_r_len_q[exp_r_rd_next];
+                                    else            exp_r_rem_q <= 8'd0;
                                 end
                             end
                             2'b11: begin
-                                // If exp_r_has, pop old head and push new tail; if !exp_r_has (0-cycle 1-beat R), count stays 0
-                                if (exp_r_has) begin
-                                    exp_r_id_q[exp_r_wr_q]  <= chk_ar_id;
-                                    exp_r_len_q[exp_r_wr_q] <= chk_ar_len;
-                                    if (FIFO_DEPTH > 1) begin
-                                        exp_r_wr_q <= (exp_r_wr_q == PTR_W'(FIFO_DEPTH - 1)) ? '0 : (exp_r_wr_q + PTR_W'(1));
-                                        exp_r_rd_q <= exp_r_rd_next;
-                                    end
-                                    exp_r_rem_q <= (exp_r_cnt_q > CNT_W'(1)) ? exp_r_len_q[exp_r_rd_next] : chk_ar_len;
+                                // Pop completed head and push new tail
+                                exp_r_id_q[exp_r_wr_q]  <= chk_ar_id;
+                                exp_r_len_q[exp_r_wr_q] <= chk_ar_len;
+                                if (FIFO_DEPTH > 1) begin
+                                    exp_r_wr_q <= (exp_r_wr_q == PTR_W'(FIFO_DEPTH - 1)) ? '0 : (exp_r_wr_q + PTR_W'(1));
+                                    exp_r_rd_q <= exp_r_rd_next;
                                 end
+                                exp_r_rem_q <= exp_r_more ? exp_r_len_q[exp_r_rd_next] : chk_ar_len;
                             end
                             default: begin
-                                if (chk_r_accept && (exp_r_rem_q != 8'd0)) exp_r_rem_q <= exp_r_rem_q - 8'd1;
+                                if (chk_r_accept && exp_r_has && (exp_r_rem_q != 8'd0)) exp_r_rem_q <= exp_r_rem_q - 8'd1;
                             end
                         endcase
                     end
@@ -270,7 +262,7 @@ module axi_watchdog_slave_monitor #(
     endgenerate
 
     // -------------------------------------------------------------------------
-    // Transaction Accounting, Timeout & 0-Cycle-Safe Unsolicited Check (FF-to-FF)
+    // Transaction Accounting, Timeout & Strict AMBA §A3.3.1 Unsolicited Check
     // -------------------------------------------------------------------------
     generate
         if (ENABLE_TIMEOUT || ENABLE_UNSOLICITED_CHECK || ENABLE_OVERFLOW_CHECK) begin : gen_track
@@ -340,11 +332,9 @@ module axi_watchdog_slave_monitor #(
             end
 
             if (ENABLE_UNSOLICITED_CHECK) begin : gen_unsolicited
-                // AMBA §A3.3.1 allows 0-cycle BVALID on same cycle as AW+WLAST, and RVALID on same cycle as AR
-                wire b_avail = (b_owed_q != OWED_ZERO) || wr_tx_completed;
-                wire r_avail = (r_owed_q != OWED_ZERO) || ar_fire;
-                assign fault_unsolicited_w_o = !clear_i && snap_b_v_q && !b_avail;
-                assign fault_unsolicited_r_o = !clear_i && snap_r_v_q && !r_avail;
+                // AMBA §A3.3.1 requires BVALID strictly after prior-cycle AW+WLAST, and RVALID strictly after prior-cycle AR
+                assign fault_unsolicited_w_o = !clear_i && snap_b_v_q && (b_owed_q == OWED_ZERO);
+                assign fault_unsolicited_r_o = !clear_i && snap_r_v_q && (r_owed_q == OWED_ZERO);
             end else begin : gen_no_unsolicited
                 assign fault_unsolicited_w_o = 1'b0;
                 assign fault_unsolicited_r_o = 1'b0;

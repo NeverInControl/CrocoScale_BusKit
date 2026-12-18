@@ -6,13 +6,13 @@
        1. f_wdog_axi4_m : axi_watchdog_master_monitor (4KB, SIZE, BURST, WLAST,
                           AMBA §A3.4.3 WSTRB, DROPPED_VALID, PAYLOAD_STABILITY,
                           TIMEOUT, clear_i clamp)
-       2. f_wdog_axi4_s : axi_watchdog_slave_monitor (0-cycle B/R zero false
-                          positives, UNSOLICITED B/R, BID/RID/RLAST, EXOKAY,
+       2. f_wdog_axi4_s : axi_watchdog_slave_monitor (strict AMBA §A3.3.1
+                          ordering, UNSOLICITED B/R, BID/RID/RLAST, EXOKAY,
                           DROPPED_VALID, PAYLOAD_STABILITY, TIMEOUT)
        3. f_wdog_axil_m : axil_watchdog_master_monitor (DROPPED_VALID,
                           PAYLOAD_STABILITY, TIMEOUT, clear_i clamp)
-       4. f_wdog_axil_s : axil_watchdog_slave_monitor (0-cycle B/R zero false
-                          positives, UNSOLICITED B/R, EXOKAY, DROPPED_VALID,
+       4. f_wdog_axil_s : axil_watchdog_slave_monitor (strict AMBA §A3.3.1
+                          ordering, UNSOLICITED B/R, EXOKAY, DROPPED_VALID,
                           PAYLOAD_STABILITY, TIMEOUT)
  ============================================================================== */
 
@@ -230,20 +230,29 @@ module f_wdog_axi4_s (
                 assert (!f_to_w && !f_to_r && !f_drp_w && !f_drp_r && !f_unst_w && !f_unst_r);
                 assert (!f_uns_w && !f_uns_r && !f_ex_w && !f_ex_r && !f_bid && !f_rid && !f_rlast);
             end else begin
-                // Zero-cycle same-cycle BVALID with AW+WLAST MUST NEVER fire unsolicited!
-                if (dut.gen_track.aw_fire && dut.gen_track.w_burst_fire && dut.snap_b_v_q) begin
-                    assert (!f_uns_w);
+                // Strict AMBA §A3.3.1 exact bi-implication: BVALID/RVALID require a prior-cycle owed transaction
+                assert (f_uns_w == (dut.snap_b_v_q && (dut.gen_track.b_owed_q == '0)));
+                assert (f_uns_r == (dut.snap_r_v_q && (dut.gen_track.r_owed_q == '0)));
+                // Illegal 0-cycle same-edge BVALID/RVALID from empty queue MUST fire unsolicited & ID/RLAST faults
+                if ((dut.gen_track.b_owed_q == '0) && dut.gen_track.aw_fire && dut.gen_track.w_burst_fire && dut.snap_b_v_q) begin
+                    assert (f_uns_w);
                 end
-                // Zero-cycle same-cycle RVALID with AR MUST NEVER fire unsolicited!
-                if (dut.gen_track.ar_fire && dut.snap_r_v_q) begin
-                    assert (!f_uns_r);
+                if ((dut.gen_track.r_owed_q == '0) && dut.gen_track.ar_fire && dut.snap_r_v_q) begin
+                    assert (f_uns_r);
                 end
-                // Zero-cycle same-cycle matching BID with chk_aw_accept from empty MUST NEVER fire fault_bid_o!
                 if (!dut.gen_id_rlast.exp_b_has && awvalid && awready && bvalid && (bid == awid)) begin
+                    assert (f_bid);
+                end
+                if (!dut.gen_id_rlast.exp_r_has && arvalid && arready && rvalid && (arlen == 8'd0) && (rid == arid) && rlast) begin
+                    assert (f_rid && f_rlast);
+                end
+                // Legal >=1-cycle matching BID / RID / RLAST from populated queue MUST NOT fault
+                if (dut.gen_id_rlast.exp_b_has && bvalid && (bid == dut.gen_id_rlast.exp_b_id_q[dut.gen_id_rlast.exp_b_rd_q])) begin
                     assert (!f_bid);
                 end
-                // Zero-cycle same-cycle matching 1-beat RID/RLAST with chk_ar_accept from empty MUST NEVER fire!
-                if (!dut.gen_id_rlast.exp_r_has && arvalid && arready && rvalid && (arlen == 8'd0) && (rid == arid) && rlast) begin
+                if (dut.gen_id_rlast.exp_r_has && rvalid &&
+                    (rid == dut.gen_id_rlast.exp_r_id_q[dut.gen_id_rlast.exp_r_rd_q]) &&
+                    (rlast == (dut.gen_id_rlast.exp_r_rem_q == 8'd0))) begin
                     assert (!f_rid && !f_rlast);
                 end
                 // Exact bi-implication on EXOKAY and dropped-VALID
@@ -256,9 +265,13 @@ module f_wdog_axi4_s (
                     assert (f_drp_r == ($past(rvalid && !rready, 2) && !$past(rvalid, 1)));
                 end
 
-                // Reachability covers (including 0-cycle slave responses!)
-                cover (dut.gen_track.aw_fire && dut.gen_track.w_burst_fire && dut.snap_b_v_q && !f_uns_w);
-                cover (dut.gen_track.ar_fire && dut.snap_r_v_q && !f_uns_r);
+                // Reachability covers (illegal 0-cycle catches + legal >=1-cycle clean paths)
+                cover ((dut.gen_track.b_owed_q == '0) && dut.gen_track.aw_fire && dut.gen_track.w_burst_fire && dut.snap_b_v_q && f_uns_w);
+                cover ((dut.gen_track.r_owed_q == '0) && dut.gen_track.ar_fire && dut.snap_r_v_q && f_uns_r);
+                cover ((dut.gen_track.b_owed_q != '0) && dut.snap_b_v_q && !f_uns_w);
+                cover ((dut.gen_track.r_owed_q != '0) && dut.snap_r_v_q && !f_uns_r);
+                cover (dut.gen_id_rlast.exp_b_has && bvalid && !f_bid);
+                cover (dut.gen_id_rlast.exp_r_has && rvalid && !f_rid && !f_rlast);
                 cover (f_uns_w);
                 cover (f_uns_r);
                 cover (f_ex_w);
@@ -321,8 +334,9 @@ module f_wdog_axil_s (
             if (clear_i) begin
                 assert (!f_to_w && !f_to_r && !f_drp_w && !f_drp_r && !f_unst_w && !f_unst_r && !f_uns_w && !f_uns_r && !f_ex_w && !f_ex_r);
             end else begin
-                if (dut.gen_track.aw_fire && dut.gen_track.w_fire && dut.snap_b_v_q) assert (!f_uns_w);
-                if (dut.gen_track.ar_fire && dut.snap_r_v_q) assert (!f_uns_r);
+                // Strict AMBA §A3.3.1 exact bi-implication: BVALID/RVALID require a prior-cycle owed transaction
+                assert (f_uns_w == (dut.snap_b_v_q && (dut.gen_track.b_owed_q == '0)));
+                assert (f_uns_r == (dut.snap_r_v_q && (dut.gen_track.r_owed_q == '0)));
                 if (f_clean_cnt_q >= 2'd1) begin
                     assert (f_ex_w == ($past(bvalid) && ($past(bresp) == 2'b01)));
                     assert (f_ex_r == ($past(rvalid) && ($past(rresp) == 2'b01)));
@@ -331,7 +345,10 @@ module f_wdog_axil_s (
                     assert (f_drp_w == ($past(bvalid && !bready, 2) && !$past(bvalid, 1)));
                     assert (f_drp_r == ($past(rvalid && !rready, 2) && !$past(rvalid, 1)));
                 end
-                cover (dut.gen_track.aw_fire && dut.gen_track.w_fire && dut.snap_b_v_q && !f_uns_w);
+                cover ((dut.gen_track.b_owed_q == '0) && dut.gen_track.aw_fire && dut.gen_track.w_fire && dut.snap_b_v_q && f_uns_w);
+                cover ((dut.gen_track.r_owed_q == '0) && dut.gen_track.ar_fire && dut.snap_r_v_q && f_uns_r);
+                cover ((dut.gen_track.b_owed_q != '0) && dut.snap_b_v_q && !f_uns_w);
+                cover ((dut.gen_track.r_owed_q != '0) && dut.snap_r_v_q && !f_uns_r);
                 cover (f_uns_w);
                 cover (f_ex_w);
                 cover (f_ex_r);
