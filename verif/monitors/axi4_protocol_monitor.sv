@@ -294,17 +294,20 @@ module axi4_protocol_monitor #(
                     b_seq_q             <= b_seq_q + 32'd1;
                 end
             end
-            if (bvalid && ((b_aw_avail == 16'd0) || (b_wlast_avail == 16'd0))) begin
-                $display("[ERROR][AXI4_MON @ %0t] Premature/unsolicited BVALID (aw_pend=%0d wl_pend=%0d)",
-                         $time, b_aw_avail, b_wlast_avail);
+            if (bvalid && ((b_aw_pend_q == 16'd0) || (b_wlast_pend_q == 16'd0))) begin
+                $display("[ERROR][AXI4_MON @ %0t] Premature/unsolicited BVALID (aw_pend=%0d wl_pend=%0d aw_hs=%b wl_hs=%b)",
+                         $time, b_aw_pend_q, b_wlast_pend_q, aw_hs, wlast_hs);
                 err_count_o <= err_count_o + 32'd1;
             end
             if (b_hs) begin
                 if (CHECK_IN_ORDER_ID) begin
-                    if (bid !== b_id_fifo[b_rd_ptr_q]) begin
-                        $display("[ERROR][AXI4_MON @ %0t] BID mismatch: got %h expected %h",
-                                 $time, bid, b_id_fifo[b_rd_ptr_q]);
-                        err_count_o <= err_count_o + 32'd1;
+                    if (b_aw_pend_q != 16'd0) begin
+                        if (bid !== b_id_fifo[b_rd_ptr_q]) begin
+                            $display("[ERROR][AXI4_MON @ %0t] BID mismatch: got %h expected %h",
+                                     $time, bid, b_id_fifo[b_rd_ptr_q]);
+                            err_count_o <= err_count_o + 32'd1;
+                        end
+                        b_rd_ptr_q <= b_rd_ptr_q + 5'd1;
                     end
                 end else begin
                     p_match    = -1;
@@ -317,19 +320,16 @@ module axi4_protocol_monitor #(
                     end
                     if (p_match != -1) begin
                         b_pend_v[p_match] <= 1'b0;
-                    end else if (aw_hs && (awid === bid)) begin
-                        // Same-cycle 0-latency B completion for newly accepted AW
-                        if (p_alloc != -1) b_pend_v[p_alloc] <= 1'b0;
                     end else begin
-                        $display("[ERROR][AXI4_MON @ %0t] Unsolicited/unknown BID %h (no outstanding AW with this ID)",
+                        $display("[ERROR][AXI4_MON @ %0t] Unsolicited/unknown BID %h (no prior-cycle outstanding AW with this ID)",
                                  $time, bid);
                         err_count_o <= err_count_o + 32'd1;
                     end
+                    if (b_aw_pend_q != 16'd0) b_rd_ptr_q <= b_rd_ptr_q + 5'd1;
                 end
-                b_rd_ptr_q <= b_rd_ptr_q + 5'd1;
             end
-            b_aw_pend_q    <= b_aw_avail    - (b_hs ? 16'd1 : 16'd0);
-            b_wlast_pend_q <= b_wlast_avail - (b_hs ? 16'd1 : 16'd0);
+            b_aw_pend_q    <= b_aw_avail    - ((b_hs && (b_aw_avail    != 16'd0)) ? 16'd1 : 16'd0);
+            b_wlast_pend_q <= b_wlast_avail - ((b_hs && (b_wlast_avail != 16'd0)) ? 16'd1 : 16'd0);
 
             // AR Queue, Per-ID Interleave-Safe RLAST Framing, & RID Verification
             if (ar_hs) begin
@@ -351,8 +351,9 @@ module axi4_protocol_monitor #(
                     end
                 end
             end
-            if (rvalid && (ar_q_cnt_q == 6'd0) && !ar_hs) begin
-                $display("[ERROR][AXI4_MON @ %0t] Unsolicited RVALID with 0 outstanding ARs", $time);
+            if (rvalid && (ar_q_cnt_q == 6'd0)) begin
+                $display("[ERROR][AXI4_MON @ %0t] Unsolicited or same-cycle premature RVALID (ar_pend=0 ar_hs=%b)",
+                         $time, ar_hs);
                 err_count_o <= err_count_o + 32'd1;
             end
             if (r_hs) begin
@@ -395,25 +396,15 @@ module axi4_protocol_monitor #(
                         end else begin
                             r_pend_beat[p_match] <= r_pend_beat[p_match] + 8'd1;
                         end
-                    end else if (ar_hs && (arid === rid)) begin
-                        if (rlast !== (8'd0 == arlen)) begin
-                            $display("[ERROR][AXI4_MON @ %0t] Same-cycle RLAST mismatch (RID=%h): exp_len=%0d rlast=%b",
-                                     $time, rid, arlen, rlast);
-                            err_count_o <= err_count_o + 32'd1;
-                        end
-                        if (p_alloc != -1) begin
-                            if (rlast) r_pend_v[p_alloc]    <= 1'b0;
-                            else       r_pend_beat[p_alloc] <= 8'd1;
-                        end
                     end else begin
-                        $display("[ERROR][AXI4_MON @ %0t] Unsolicited/unknown RID %h (no outstanding AR with this ID)",
+                        $display("[ERROR][AXI4_MON @ %0t] Unsolicited/unknown RID %h (no prior-cycle outstanding AR with this ID)",
                                  $time, rid);
                         err_count_o <= err_count_o + 32'd1;
                     end
                     if (rlast && (ar_q_cnt_q != 6'd0)) ar_rd_ptr_q <= ar_rd_ptr_q + 5'd1;
                 end
             end
-            ar_q_cnt_q <= ar_q_cnt_q + (ar_hs ? 6'd1 : 6'd0) - ((rlast_hs && ((ar_q_cnt_q != 6'd0) || ar_hs)) ? 6'd1 : 6'd0);
+            ar_q_cnt_q <= ar_q_cnt_q + (ar_hs ? 6'd1 : 6'd0) - ((rlast_hs && (ar_q_cnt_q != 6'd0)) ? 6'd1 : 6'd0);
 
             // Capture Next-Cycle Hold Latches
             aw_hold_q <= awvalid && !awready;

@@ -361,6 +361,209 @@ module axil_master_bfm #(
         end
     endtask
 
+    // Descriptor buffers for N-transaction pipelined AXI4-Lite torture (up to 16 TXs)
+    logic [ADDR_WIDTH-1:0] pipe_addr [0:15];
+    logic [DATA_WIDTH-1:0] pipe_wdata[0:15];
+    logic [STRB_WIDTH-1:0] pipe_wstrb[0:15];
+    logic [2:0]            pipe_prot [0:15];
+    logic [DATA_WIDTH-1:0] pipe_rdata[0:15];
+    logic [1:0]            pipe_resp [0:15];
+
+    task automatic set_pipe_tx(
+        input int                    idx,
+        input logic [ADDR_WIDTH-1:0] addr,
+        input logic [DATA_WIDTH-1:0] wdata,
+        input logic [STRB_WIDTH-1:0] wstrb,
+        input logic [2:0]            prot
+    );
+        begin
+            pipe_addr[idx]  = addr;
+            pipe_wdata[idx] = wdata;
+            pipe_wstrb[idx] = wstrb;
+            pipe_prot[idx]  = prot;
+        end
+    endtask
+
+    // Issue N back-to-back pipelined AXI4-Lite writes with optional BREADY backpressure
+    // (exposes DECERR-to-mapped spurious BREADY response-drop hangs behind output skid buffers)
+    task automatic write_pipelined_n(
+        input  int   num_tx,
+        input  int   bready_delay_cycs,
+        output int   b_got_o,
+        output logic ok
+    );
+        int cyc, aw_sent, w_sent, b_got, b_wait;
+        begin
+            aw_sent = 0;
+            w_sent  = 0;
+            b_got   = 0;
+            b_wait  = bready_delay_cycs;
+            b_got_o = 0;
+            ok      = 1'b0;
+
+            xstorm_q  <= 1'b0;
+            awaddr_r  <= pipe_addr[0];
+            awprot_r  <= pipe_prot[0];
+            wdata_r   <= pipe_wdata[0];
+            wstrb_r   <= pipe_wstrb[0];
+            awvalid_r <= (num_tx > 0);
+            wvalid_r  <= (num_tx > 0);
+            bready_r  <= (bready_delay_cycs == 0);
+
+            cyc = 0;
+            while ((b_got < num_tx) && (cyc < (WATCH_CYCS * 2))) begin
+                @(posedge clk_i);
+                if (m_axil_awvalid && m_axil_awready) begin
+                    aw_sent = aw_sent + 1;
+                    if (aw_sent < num_tx) begin
+                        awaddr_r  <= pipe_addr[aw_sent];
+                        awprot_r  <= pipe_prot[aw_sent];
+                        awvalid_r <= 1'b1;
+                    end else begin
+                        awvalid_r <= 1'b0;
+                    end
+                end
+                if (m_axil_wvalid && m_axil_wready) begin
+                    w_sent = w_sent + 1;
+                    if (w_sent < num_tx) begin
+                        wdata_r  <= pipe_wdata[w_sent];
+                        wstrb_r  <= pipe_wstrb[w_sent];
+                        wvalid_r <= 1'b1;
+                    end else begin
+                        wvalid_r <= 1'b0;
+                    end
+                end
+                if (m_axil_bvalid && m_axil_bready) begin
+                    pipe_resp[b_got] = m_axil_bresp;
+                    b_got = b_got + 1;
+                    if (b_got == num_tx) bready_r <= 1'b0;
+                end
+                if (b_got < num_tx) begin
+                    if (b_wait > 0) begin
+                        b_wait = b_wait - 1;
+                        if (b_wait == 0) bready_r <= 1'b1;
+                    end else begin
+                        bready_r <= 1'b1;
+                    end
+                end
+                cyc = cyc + 1;
+            end
+
+            awvalid_r <= 1'b0;
+            wvalid_r  <= 1'b0;
+            bready_r  <= 1'b0;
+            b_got_o   = b_got;
+            ok        = (aw_sent == num_tx) && (w_sent == num_tx) && (b_got == num_tx);
+        end
+    endtask
+
+    // Issue N back-to-back pipelined AXI4-Lite reads with optional RREADY backpressure
+    // (exposes DECERR-to-mapped spurious RREADY response-drop hangs behind output skid buffers)
+    task automatic read_pipelined_n(
+        input  int   num_tx,
+        input  int   rready_delay_cycs,
+        output int   r_got_o,
+        output logic ok
+    );
+        int cyc, ar_sent, r_got, r_wait;
+        begin
+            ar_sent = 0;
+            r_got   = 0;
+            r_wait  = rready_delay_cycs;
+            r_got_o = 0;
+            ok      = 1'b0;
+
+            xstorm_q  <= 1'b0;
+            araddr_r  <= pipe_addr[0];
+            arprot_r  <= pipe_prot[0];
+            arvalid_r <= (num_tx > 0);
+            rready_r  <= (rready_delay_cycs == 0);
+
+            cyc = 0;
+            while ((r_got < num_tx) && (cyc < (WATCH_CYCS * 2))) begin
+                @(posedge clk_i);
+                if (m_axil_arvalid && m_axil_arready) begin
+                    ar_sent = ar_sent + 1;
+                    if (ar_sent < num_tx) begin
+                        araddr_r  <= pipe_addr[ar_sent];
+                        arprot_r  <= pipe_prot[ar_sent];
+                        arvalid_r <= 1'b1;
+                    end else begin
+                        arvalid_r <= 1'b0;
+                    end
+                end
+                if (m_axil_rvalid && m_axil_rready) begin
+                    pipe_rdata[r_got] = m_axil_rdata;
+                    pipe_resp[r_got]  = m_axil_rresp;
+                    r_got = r_got + 1;
+                    if (r_got == num_tx) rready_r <= 1'b0;
+                end
+                if (r_got < num_tx) begin
+                    if (r_wait > 0) begin
+                        r_wait = r_wait - 1;
+                        if (r_wait == 0) rready_r <= 1'b1;
+                    end else begin
+                        rready_r <= 1'b1;
+                    end
+                end
+                cyc = cyc + 1;
+            end
+
+            arvalid_r <= 1'b0;
+            rready_r  <= 1'b0;
+            r_got_o   = r_got;
+            ok        = (ar_sent == num_tx) && (r_got == num_tx);
+        end
+    endtask
+
+    task automatic write_pipelined_pair(
+        input  logic [ADDR_WIDTH-1:0] addr0,
+        input  logic [DATA_WIDTH-1:0] data0,
+        input  logic [STRB_WIDTH-1:0] strb0,
+        input  logic [2:0]            prot0,
+        input  logic [ADDR_WIDTH-1:0] addr1,
+        input  logic [DATA_WIDTH-1:0] data1,
+        input  logic [STRB_WIDTH-1:0] strb1,
+        input  logic [2:0]            prot1,
+        input  int                    bready_delay_cycs,
+        output logic [1:0]            resp0,
+        output logic [1:0]            resp1,
+        output logic                  ok
+    );
+        int bg;
+        begin
+            set_pipe_tx(0, addr0, data0, strb0, prot0);
+            set_pipe_tx(1, addr1, data1, strb1, prot1);
+            write_pipelined_n(2, bready_delay_cycs, bg, ok);
+            resp0 = pipe_resp[0];
+            resp1 = pipe_resp[1];
+        end
+    endtask
+
+    task automatic read_pipelined_pair(
+        input  logic [ADDR_WIDTH-1:0] addr0,
+        input  logic [2:0]            prot0,
+        input  logic [ADDR_WIDTH-1:0] addr1,
+        input  logic [2:0]            prot1,
+        input  int                    rready_delay_cycs,
+        output logic [DATA_WIDTH-1:0] rdata0,
+        output logic [1:0]            resp0,
+        output logic [DATA_WIDTH-1:0] rdata1,
+        output logic [1:0]            resp1,
+        output logic                  ok
+    );
+        int rg;
+        begin
+            set_pipe_tx(0, addr0, '0, '0, prot0);
+            set_pipe_tx(1, addr1, '0, '0, prot1);
+            read_pipelined_n(2, rready_delay_cycs, rg, ok);
+            rdata0 = pipe_rdata[0];
+            resp0  = pipe_resp[0];
+            rdata1 = pipe_rdata[1];
+            resp1  = pipe_resp[1];
+        end
+    endtask
+
     // Start a write and abruptly abort VALID/READY after abort_cyc cycles (for kill/firewall tests)
     task automatic write_abort_at(
         input logic [ADDR_WIDTH-1:0] addr,

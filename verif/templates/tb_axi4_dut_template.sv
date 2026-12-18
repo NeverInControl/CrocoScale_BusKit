@@ -27,7 +27,8 @@ module tb_axi4_dut_template;
     localparam int MEM_BYTES          = 4096;
     localparam bit DUT_DECOUPLES_AW_W = 1'b0; // Set 1'b1 for registered/buffered DUTs
 
-    logic clk, rstn;
+    logic clk, rstn, mon_en;
+    wire  mon_rstn = rstn & mon_en;
     initial clk = 1'b0;
     always #5 clk = ~clk;
 
@@ -118,7 +119,7 @@ module tb_axi4_dut_template;
     logic        xpc_us_err, xpc_ds_err;
 
     axi4_protocol_monitor #(.AXI_ID_WIDTH(AXI_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W)) u_mon_us (
-        .clk_i(clk), .rstn_i(rstn), .enable_i(1'b1),
+        .clk_i(clk), .rstn_i(mon_rstn), .enable_i(mon_en),
         .awid(us_awid), .awaddr(us_awaddr), .awlen(us_awlen), .awsize(us_awsize), .awburst(us_awburst),
         .awlock(us_awlock), .awcache(us_awcache), .awprot(us_awprot), .awvalid(us_awvalid), .awready(us_awready),
         .wdata(us_wdata), .wstrb(us_wstrb), .wlast(us_wlast), .wvalid(us_wvalid), .wready(us_wready),
@@ -130,7 +131,7 @@ module tb_axi4_dut_template;
     );
 
     axi4_protocol_monitor #(.AXI_ID_WIDTH(AXI_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W)) u_mon_ds (
-        .clk_i(clk), .rstn_i(rstn), .enable_i(1'b1),
+        .clk_i(clk), .rstn_i(mon_rstn), .enable_i(mon_en),
         .awid(ds_awid), .awaddr(ds_awaddr), .awlen(ds_awlen), .awsize(ds_awsize), .awburst(ds_awburst),
         .awlock(ds_awlock), .awcache(ds_awcache), .awprot(ds_awprot), .awvalid(ds_awvalid), .awready(ds_awready),
         .wdata(ds_wdata), .wstrb(ds_wstrb), .wlast(ds_wlast), .wvalid(ds_wvalid), .wready(ds_wready),
@@ -142,7 +143,7 @@ module tb_axi4_dut_template;
     );
 
     axi_scoreboard #(.MEM_BYTES(MEM_BYTES), .AXI_ID_WIDTH(AXI_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W), .NAME("DUT_SCB")) u_scb (
-        .clk_i(clk), .rstn_i(rstn), .prot_en_i(1'b0), .prot_base_i(32'hFFFF_FFFF),
+        .clk_i(clk), .rstn_i(mon_rstn), .prot_en_i(1'b0), .prot_base_i(32'hFFFF_FFFF),
         .ds_awid(ds_awid), .ds_awaddr(ds_awaddr), .ds_awlen(ds_awlen), .ds_awsize(ds_awsize), .ds_awburst(ds_awburst),
         .ds_awvalid(ds_awvalid), .ds_awready(ds_awready),
         .ds_wdata(ds_wdata), .ds_wstrb(ds_wstrb), .ds_wlast(ds_wlast), .ds_wvalid(ds_wvalid), .ds_wready(ds_wready),
@@ -155,7 +156,7 @@ module tb_axi4_dut_template;
     );
 
     xilinx_pc_axi4 #(.AXI_ID_WIDTH(AXI_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W)) u_xpc_us (
-        .clk_i(clk), .rstn_i(rstn),
+        .clk_i(clk), .rstn_i(mon_rstn),
         .awid(us_awid), .awaddr(us_awaddr), .awlen(us_awlen), .awsize(us_awsize), .awburst(us_awburst),
         .awlock(us_awlock), .awcache(us_awcache), .awprot(us_awprot), .awvalid(us_awvalid), .awready(us_awready),
         .wdata(us_wdata), .wstrb(us_wstrb), .wlast(us_wlast), .wvalid(us_wvalid), .wready(us_wready),
@@ -167,7 +168,7 @@ module tb_axi4_dut_template;
     );
 
     xilinx_pc_axi4 #(.AXI_ID_WIDTH(AXI_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W)) u_xpc_ds (
-        .clk_i(clk), .rstn_i(rstn),
+        .clk_i(clk), .rstn_i(mon_rstn),
         .awid(ds_awid), .awaddr(ds_awaddr), .awlen(ds_awlen), .awsize(ds_awsize), .awburst(ds_awburst),
         .awlock(ds_awlock), .awcache(ds_awcache), .awprot(ds_awprot), .awvalid(ds_awvalid), .awready(ds_awready),
         .wdata(ds_wdata), .wstrb(ds_wstrb), .wlast(ds_wlast), .wvalid(ds_wvalid), .wready(ds_wready),
@@ -201,13 +202,17 @@ module tb_axi4_dut_template;
         s_mode      = AXI_S_DEFAULT_RDY;
         force_bresp = 2'b00;
         force_rresp = 2'b00;
-        rstn        = 1'b0;
+        mon_en      = 1'b0;
+        rstn        = 1'b1;
 
         u_mst.set_seeds(seed_val ^ 32'h1111_2222, seed_val ^ 32'h3333_4444);
         u_slv.init_mem(8'h5A);
         u_scb.init_mem(8'h5A);
 
-        // Hold reset >= 16 cycles for AMD/Xilinx Protocol Checker compliance
+        // Delayed-reset ASIC power-on soak, then hold reset >= 16 cycles for Xilinx PC
+        repeat (3) @(posedge clk);
+        mon_en = 1'b1;
+        rstn   = 1'b0;
         repeat (20) @(posedge clk);
         rstn = 1'b1;
         repeat (4) @(posedge clk);

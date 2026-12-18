@@ -108,15 +108,15 @@ module axil_protocol_monitor #(
                 err_count_o <= err_count_o + 32'd1;
             end
 
-            // Response Ordering: B strictly after AW+W; R strictly after AR (Overflow-Free)
-            if (bvalid && ((aw_avail == 16'd0) || (w_avail == 16'd0))) begin
-                $display("[ERROR][AXIL_MON @ %0t] Unsolicited or premature BVALID (aw_pend=%0d w_pend=%0d)",
-                         $time, aw_avail, w_avail);
+            // Response Ordering (AMBA AXI4 §A3.3.1): B strictly after prior-cycle AW+W; R strictly after prior-cycle AR
+            if (bvalid && ((aw_pend_q == 16'd0) || (w_pend_q == 16'd0))) begin
+                $display("[ERROR][AXIL_MON @ %0t] Unsolicited or same-cycle premature BVALID (aw_pend=%0d w_pend=%0d aw_hs=%b w_hs=%b)",
+                         $time, aw_pend_q, w_pend_q, aw_hs, w_hs);
                 err_count_o <= err_count_o + 32'd1;
             end
-            if (rvalid && (ar_avail == 16'd0)) begin
-                $display("[ERROR][AXIL_MON @ %0t] Unsolicited or premature RVALID (ar_pend=%0d)",
-                         $time, ar_avail);
+            if (rvalid && (ar_pend_q == 16'd0)) begin
+                $display("[ERROR][AXIL_MON @ %0t] Unsolicited or same-cycle premature RVALID (ar_pend=%0d ar_hs=%b)",
+                         $time, ar_pend_q, ar_hs);
                 err_count_o <= err_count_o + 32'd1;
             end
 
@@ -140,9 +140,9 @@ module axil_protocol_monitor #(
             rdata_q   <= rdata;
             rresp_q   <= rresp;
 
-            aw_pend_q <= aw_avail - (b_hs ? 16'd1 : 16'd0);
-            w_pend_q  <= w_avail  - (b_hs ? 16'd1 : 16'd0);
-            ar_pend_q <= ar_avail - (r_hs ? 16'd1 : 16'd0);
+            aw_pend_q <= aw_avail - ((b_hs && (aw_avail != 16'd0)) ? 16'd1 : 16'd0);
+            w_pend_q  <= w_avail  - ((b_hs && (w_avail  != 16'd0)) ? 16'd1 : 16'd0);
+            ar_pend_q <= ar_avail - ((r_hs && (ar_avail != 16'd0)) ? 16'd1 : 16'd0);
         end
     end
 

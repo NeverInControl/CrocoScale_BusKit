@@ -599,7 +599,8 @@ module tb_axi4_crossbar_template;
     localparam logic [31:0] BASE_M1    = 32'h0001_0000;
     localparam logic [31:0] BASE_UNMAP = 32'h0003_0000;
 
-    logic clk, rstn;
+    logic clk, rstn, mon_en;
+    wire  mon_rstn = rstn & mon_en;
     initial clk = 1'b0;
     always #5 clk = ~clk;
 
@@ -786,7 +787,7 @@ module tb_axi4_crossbar_template;
     logic        xpc_s0_err, xpc_s1_err, xpc_m0_err, xpc_m1_err;
 
     axi4_protocol_monitor #(.AXI_ID_WIDTH(S_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W), .CHECK_IN_ORDER_ID(1'b0)) u_mon_s0 (
-        .clk_i(clk), .rstn_i(rstn), .enable_i(1'b1),
+        .clk_i(clk), .rstn_i(mon_rstn), .enable_i(mon_en),
         .awid(s0_awid), .awaddr(s0_awaddr), .awlen(s0_awlen), .awsize(s0_awsize), .awburst(s0_awburst),
         .awlock(s0_awlock), .awcache(s0_awcache), .awprot(s0_awprot), .awvalid(s0_awvalid), .awready(s0_awready),
         .wdata(s0_wdata), .wstrb(s0_wstrb), .wlast(s0_wlast), .wvalid(s0_wvalid), .wready(s0_wready),
@@ -798,7 +799,7 @@ module tb_axi4_crossbar_template;
     );
 
     axi4_protocol_monitor #(.AXI_ID_WIDTH(S_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W), .CHECK_IN_ORDER_ID(1'b0)) u_mon_s1 (
-        .clk_i(clk), .rstn_i(rstn), .enable_i(1'b1),
+        .clk_i(clk), .rstn_i(mon_rstn), .enable_i(mon_en),
         .awid(s1_awid), .awaddr(s1_awaddr), .awlen(s1_awlen), .awsize(s1_awsize), .awburst(s1_awburst),
         .awlock(s1_awlock), .awcache(s1_awcache), .awprot(s1_awprot), .awvalid(s1_awvalid), .awready(s1_awready),
         .wdata(s1_wdata), .wstrb(s1_wstrb), .wlast(s1_wlast), .wvalid(s1_wvalid), .wready(s1_wready),
@@ -810,7 +811,7 @@ module tb_axi4_crossbar_template;
     );
 
     axi4_protocol_monitor #(.AXI_ID_WIDTH(M_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W), .CHECK_IN_ORDER_ID(1'b0)) u_mon_m0 (
-        .clk_i(clk), .rstn_i(rstn), .enable_i(1'b1),
+        .clk_i(clk), .rstn_i(mon_rstn), .enable_i(mon_en),
         .awid(m0_awid), .awaddr(m0_awaddr), .awlen(m0_awlen), .awsize(m0_awsize), .awburst(m0_awburst),
         .awlock(m0_awlock), .awcache(m0_awcache), .awprot(m0_awprot), .awvalid(m0_awvalid), .awready(m0_awready),
         .wdata(m0_wdata), .wstrb(m0_wstrb), .wlast(m0_wlast), .wvalid(m0_wvalid), .wready(m0_wready),
@@ -822,7 +823,7 @@ module tb_axi4_crossbar_template;
     );
 
     axi4_protocol_monitor #(.AXI_ID_WIDTH(M_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W), .CHECK_IN_ORDER_ID(1'b0)) u_mon_m1 (
-        .clk_i(clk), .rstn_i(rstn), .enable_i(1'b1),
+        .clk_i(clk), .rstn_i(mon_rstn), .enable_i(mon_en),
         .awid(m1_awid), .awaddr(m1_awaddr), .awlen(m1_awlen), .awsize(m1_awsize), .awburst(m1_awburst),
         .awlock(m1_awlock), .awcache(m1_awcache), .awprot(m1_awprot), .awvalid(m1_awvalid), .awready(m1_awready),
         .wdata(m1_wdata), .wstrb(m1_wstrb), .wlast(m1_wlast), .wvalid(m1_wvalid), .wready(m1_wready),
@@ -834,7 +835,7 @@ module tb_axi4_crossbar_template;
     );
 
     axi_scoreboard #(.MEM_BYTES(MEM_BYTES), .AXI_ID_WIDTH(M_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W), .NAME("XBAR_M0")) u_scb0 (
-        .clk_i(clk), .rstn_i(rstn), .prot_en_i(1'b0), .prot_base_i(32'hFFFF_FFFF),
+        .clk_i(clk), .rstn_i(mon_rstn), .prot_en_i(1'b0), .prot_base_i(32'hFFFF_FFFF),
         .ds_awid(m0_awid), .ds_awaddr({20'd0, m0_awaddr[11:0]}), .ds_awlen(m0_awlen), .ds_awsize(m0_awsize), .ds_awburst(m0_awburst),
         .ds_awvalid(m0_awvalid), .ds_awready(m0_awready),
         .ds_wdata(m0_wdata), .ds_wstrb(m0_wstrb), .ds_wlast(m0_wlast), .ds_wvalid(m0_wvalid), .ds_wready(m0_wready),
@@ -847,7 +848,7 @@ module tb_axi4_crossbar_template;
     );
 
     axi_scoreboard #(.MEM_BYTES(MEM_BYTES), .AXI_ID_WIDTH(M_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W), .NAME("XBAR_M1")) u_scb1 (
-        .clk_i(clk), .rstn_i(rstn), .prot_en_i(1'b0), .prot_base_i(32'hFFFF_FFFF),
+        .clk_i(clk), .rstn_i(mon_rstn), .prot_en_i(1'b0), .prot_base_i(32'hFFFF_FFFF),
         .ds_awid(m1_awid), .ds_awaddr({20'd0, m1_awaddr[11:0]}), .ds_awlen(m1_awlen), .ds_awsize(m1_awsize), .ds_awburst(m1_awburst),
         .ds_awvalid(m1_awvalid), .ds_awready(m1_awready),
         .ds_wdata(m1_wdata), .ds_wstrb(m1_wstrb), .ds_wlast(m1_wlast), .ds_wvalid(m1_wvalid), .ds_wready(m1_wready),
@@ -860,7 +861,7 @@ module tb_axi4_crossbar_template;
     );
 
     xilinx_pc_axi4 #(.AXI_ID_WIDTH(S_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W)) u_xpc_s0 (
-        .clk_i(clk), .rstn_i(rstn),
+        .clk_i(clk), .rstn_i(mon_rstn),
         .awid(s0_awid), .awaddr(s0_awaddr), .awlen(s0_awlen), .awsize(s0_awsize), .awburst(s0_awburst),
         .awlock(s0_awlock), .awcache(s0_awcache), .awprot(s0_awprot), .awvalid(s0_awvalid), .awready(s0_awready),
         .wdata(s0_wdata), .wstrb(s0_wstrb), .wlast(s0_wlast), .wvalid(s0_wvalid), .wready(s0_wready),
@@ -872,7 +873,7 @@ module tb_axi4_crossbar_template;
     );
 
     xilinx_pc_axi4 #(.AXI_ID_WIDTH(S_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W)) u_xpc_s1 (
-        .clk_i(clk), .rstn_i(rstn),
+        .clk_i(clk), .rstn_i(mon_rstn),
         .awid(s1_awid), .awaddr(s1_awaddr), .awlen(s1_awlen), .awsize(s1_awsize), .awburst(s1_awburst),
         .awlock(s1_awlock), .awcache(s1_awcache), .awprot(s1_awprot), .awvalid(s1_awvalid), .awready(s1_awready),
         .wdata(s1_wdata), .wstrb(s1_wstrb), .wlast(s1_wlast), .wvalid(s1_wvalid), .wready(s1_wready),
@@ -884,7 +885,7 @@ module tb_axi4_crossbar_template;
     );
 
     xilinx_pc_axi4 #(.AXI_ID_WIDTH(M_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W)) u_xpc_m0 (
-        .clk_i(clk), .rstn_i(rstn),
+        .clk_i(clk), .rstn_i(mon_rstn),
         .awid(m0_awid), .awaddr(m0_awaddr), .awlen(m0_awlen), .awsize(m0_awsize), .awburst(m0_awburst),
         .awlock(m0_awlock), .awcache(m0_awcache), .awprot(m0_awprot), .awvalid(m0_awvalid), .awready(m0_awready),
         .wdata(m0_wdata), .wstrb(m0_wstrb), .wlast(m0_wlast), .wvalid(m0_wvalid), .wready(m0_wready),
@@ -896,7 +897,7 @@ module tb_axi4_crossbar_template;
     );
 
     xilinx_pc_axi4 #(.AXI_ID_WIDTH(M_ID_W), .ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W)) u_xpc_m1 (
-        .clk_i(clk), .rstn_i(rstn),
+        .clk_i(clk), .rstn_i(mon_rstn),
         .awid(m1_awid), .awaddr(m1_awaddr), .awlen(m1_awlen), .awsize(m1_awsize), .awburst(m1_awburst),
         .awlock(m1_awlock), .awcache(m1_awcache), .awprot(m1_awprot), .awvalid(m1_awvalid), .awready(m1_awready),
         .wdata(m1_wdata), .wstrb(m1_wstrb), .wlast(m1_wlast), .wvalid(m1_wvalid), .wready(m1_wready),
@@ -936,7 +937,8 @@ module tb_axi4_crossbar_template;
             u_scb0.init_mem(8'h3A);
             u_s1.init_mem(8'hC5);
             u_scb1.init_mem(8'hC5);
-            rstn = 1'b0;
+            mon_en = 1'b1;
+            rstn   = 1'b0;
             repeat (20) @(posedge clk);
             rstn = 1'b1;
             repeat (4) @(posedge clk);
@@ -989,11 +991,22 @@ module tb_axi4_crossbar_template;
         u_m1.set_seeds(seed_val ^ 32'h99AA_BBCC, seed_val ^ 32'hDDEE_FF01);
 
         // ---------------------------------------------------------------------
-        // Suite 1: Cold-Boot & ASIC Idle-'X' Payload Torture
+        // Suite 1: Delayed-Reset Pre-Reset 'X' Soak & ASIC Idle-'X' Torture
         // ---------------------------------------------------------------------
         if (only_suite == 0 || only_suite == 1) begin
+            // Clock DUT unreset for 3 cycles before asserting reset (catches ASIC power-on X leaks)
+            mon_en = 1'b0;
+            rstn   = 1'b1;
+            repeat (3) @(posedge clk);
+
             reset_all(1'b1, 1'b0);
             loc_err = 0;
+
+            if ((scb0_wr != 0) || (scb0_rd != 0) || (scb1_wr != 0) || (scb1_rd != 0)) begin
+                $display("[FAIL][S1] Phantom post-reset transaction detected scb0=%0d/%0d scb1=%0d/%0d",
+                         scb0_wr, scb0_rd, scb1_wr, scb1_rd);
+                loc_err = loc_err + 1;
+            end
 
             // Issue S0 & S1 2-beat bursts to M1 while M0 remains idle (driving legal idle 'X' on BID/RID)
             u_m0.tx_wdata[0] = 32'hA1B2_C3D4; u_m0.tx_wstrb[0] = 4'hF;
@@ -1239,7 +1252,28 @@ module tb_axi4_crossbar_template;
                 loc_err = loc_err + 1;
             end
 
-            finish_suite("Suite 3c: Same-ID Mapped+DECERR Ordering (AMBA A5.3.1)", loc_err, dummy_pass);
+            // Reverse same-ID ordering: DECERR followed immediately by fast mapped TX (same ID) under R/B backpressure
+            m0_mode = AXI_M_LATE_READY;
+            u_m0.set_pipe_desc_ex(0, 4'h7, BASE_UNMAP,        8'd0, 3'd2, 2'b01, 3'd0, 2'b11);
+            u_m0.set_pipe_desc_ex(1, 4'h7, BASE_M0 + 32'h000, 8'd0, 3'd2, 2'b01, 3'd0, 2'b00);
+            u_m0.read_bursts_pipelined_checked(2, cyc0, ord0, ok0);
+            if (!ok0 || !ord0) begin
+                $display("[FAIL][S3c] Reverse same-ID RD DECERR+mapped ordering violated ok=%0b ord=%0b", ok0, ord0);
+                loc_err = loc_err + 1;
+            end
+
+            u_m0.set_pipe_desc_ex(0, 4'h8, BASE_UNMAP + 32'h40, 8'd0, 3'd2, 2'b01, 3'd0, 2'b11);
+            u_m0.set_pipe_desc_ex(1, 4'h8, BASE_M0 + 32'h040,   8'd0, 3'd2, 2'b01, 3'd0, 2'b00);
+            u_m0.tx_wdata[0] = 32'h5555_6666; u_m0.tx_wstrb[0] = 4'hF;
+            u_m0.tx_wdata[1] = 32'h7777_8888; u_m0.tx_wstrb[1] = 4'hF;
+            u_m0.write_bursts_pipelined_checked(2, 0, cyc1, ord1, ok1);
+            if (!ok1 || !ord1) begin
+                $display("[FAIL][S3c] Reverse same-ID WR DECERR+mapped ordering violated ok=%0b ord=%0b", ok1, ord1);
+                loc_err = loc_err + 1;
+            end
+            m0_mode = AXI_M_CONCURRENT;
+
+            finish_suite("Suite 3c: Same-ID Mapped<->DECERR Ordering (AMBA A5.3.1)", loc_err, dummy_pass);
         end
 
         // ---------------------------------------------------------------------

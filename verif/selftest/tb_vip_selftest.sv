@@ -176,11 +176,11 @@ module tb_vip_selftest;
     );
 
     int          err_cnt, num_txns, m, s, t, b, n_beats, pipe_cyc, p_i;
-    logic [31:0] seed_val, rng, wdata, rdata, exp_w, addr, baddr;
+    logic [31:0] seed_val, rng, wdata, rdata, rdata1, exp_w, addr, baddr;
     logic [3:0]  id, bid_got;
     logic [7:0]  len;
     logic [2:0]  size;
-    logic [1:0]  burst, resp;
+    logic [1:0]  burst, resp, resp1;
     logic        ok, id_last_ok, ord_ok;
 
     initial begin
@@ -244,6 +244,20 @@ module tb_vip_selftest;
         if (!ok || resp !== 2'b11) begin $display("[FAIL] AXIL DECERR resp=%0b", resp); err_cnt = err_cnt + 1; end
         al_force_bresp = 2'b00;
         al_force_rresp = 2'b00;
+
+        u_al_m.write_pipelined_pair(32'h0000_0090, 32'h1234_ABCD, 4'hF, 3'd0,
+                                    32'h0000_0094, 32'h5678_EF01, 4'hF, 3'd0,
+                                    4, resp, resp1, ok);
+        if (!ok || resp !== 2'b00 || resp1 !== 2'b00) begin
+            $display("[FAIL] AXIL pipelined WR pair ok=%0b resp=%b/%b", ok, resp, resp1);
+            err_cnt = err_cnt + 1;
+        end
+        u_al_m.read_pipelined_pair(32'h0000_0090, 3'd0, 32'h0000_0094, 3'd0,
+                                   4, rdata, resp, rdata1, resp1, ok);
+        if (!ok || resp !== 2'b00 || resp1 !== 2'b00 || rdata !== 32'h1234_ABCD || rdata1 !== 32'h5678_EF01) begin
+            $display("[FAIL] AXIL pipelined RD pair ok=%0b data=%h/%h", ok, rdata, rdata1);
+            err_cnt = err_cnt + 1;
+        end
 
         al_m_mode = AXI_M_RANDOM;
         al_s_mode = AXI_S_RANDOM;

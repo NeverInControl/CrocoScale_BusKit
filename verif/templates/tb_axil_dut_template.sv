@@ -25,7 +25,8 @@ module tb_axil_dut_template;
     localparam int STRB_W             = (DATA_W / 8);
     localparam bit DUT_DECOUPLES_AW_W = 1'b0;
 
-    logic clk, rstn;
+    logic clk, rstn, mon_en;
+    wire  mon_rstn = rstn & mon_en;
     initial clk = 1'b0;
     always #5 clk = ~clk;
 
@@ -82,7 +83,7 @@ module tb_axil_dut_template;
     logic        xpc_us_err, xpc_ds_err;
 
     axil_protocol_monitor #(.ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W)) u_mon_us (
-        .clk_i(clk), .rstn_i(rstn), .enable_i(1'b1),
+        .clk_i(clk), .rstn_i(mon_rstn), .enable_i(mon_en),
         .awaddr(us_awaddr), .awprot(us_awprot), .awvalid(us_awvalid), .awready(us_awready),
         .wdata(us_wdata), .wstrb(us_wstrb), .wvalid(us_wvalid), .wready(us_wready),
         .bresp(us_bresp), .bvalid(us_bvalid), .bready(us_bready),
@@ -92,7 +93,7 @@ module tb_axil_dut_template;
     );
 
     axil_protocol_monitor #(.ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W)) u_mon_ds (
-        .clk_i(clk), .rstn_i(rstn), .enable_i(1'b1),
+        .clk_i(clk), .rstn_i(mon_rstn), .enable_i(mon_en),
         .awaddr(ds_awaddr), .awprot(ds_awprot), .awvalid(ds_awvalid), .awready(ds_awready),
         .wdata(ds_wdata), .wstrb(ds_wstrb), .wvalid(ds_wvalid), .wready(ds_wready),
         .bresp(ds_bresp), .bvalid(ds_bvalid), .bready(ds_bready),
@@ -102,7 +103,7 @@ module tb_axil_dut_template;
     );
 
     xilinx_pc_axil #(.ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W)) u_xpc_us (
-        .clk_i(clk), .rstn_i(rstn),
+        .clk_i(clk), .rstn_i(mon_rstn),
         .awaddr(us_awaddr), .awprot(us_awprot), .awvalid(us_awvalid), .awready(us_awready),
         .wdata(us_wdata), .wstrb(us_wstrb), .wvalid(us_wvalid), .wready(us_wready),
         .bresp(us_bresp), .bvalid(us_bvalid), .bready(us_bready),
@@ -112,7 +113,7 @@ module tb_axil_dut_template;
     );
 
     xilinx_pc_axil #(.ADDR_WIDTH(ADDR_W), .DATA_WIDTH(DATA_W)) u_xpc_ds (
-        .clk_i(clk), .rstn_i(rstn),
+        .clk_i(clk), .rstn_i(mon_rstn),
         .awaddr(ds_awaddr), .awprot(ds_awprot), .awvalid(ds_awvalid), .awready(ds_awready),
         .wdata(ds_wdata), .wstrb(ds_wstrb), .wvalid(ds_wvalid), .wready(ds_wready),
         .bresp(ds_bresp), .bvalid(ds_bvalid), .bready(ds_bready),
@@ -122,8 +123,8 @@ module tb_axil_dut_template;
     );
 
     int          err_cnt, num_txns, m, s, t;
-    logic [31:0] seed_val, rng, wdata, rdata, addr;
-    logic [1:0]  resp;
+    logic [31:0] seed_val, rng, wdata, rdata, rdata1, addr;
+    logic [1:0]  resp, resp1;
     logic        ok;
 
     initial begin
@@ -138,10 +139,15 @@ module tb_axil_dut_template;
         s_mode      = AXI_S_DEFAULT_RDY;
         force_bresp = 2'b00;
         force_rresp = 2'b00;
-        rstn        = 1'b0;
+        mon_en      = 1'b0;
+        rstn        = 1'b1;
 
         u_mst.set_seed(seed_val);
         u_slv.init_mem(32'hA000_0000);
+        // Delayed-reset ASIC power-on soak before asserting reset
+        repeat (3) @(posedge clk);
+        mon_en = 1'b1;
+        rstn   = 1'b0;
         repeat (20) @(posedge clk);
         rstn = 1'b1;
         repeat (4) @(posedge clk);
@@ -168,6 +174,15 @@ module tb_axil_dut_template;
         if (!ok || resp !== 2'b00) err_cnt = err_cnt + 1;
         u_mst.read(32'h0000_00F0, 3'd0, rdata, resp, ok);
         if (!ok || resp !== 2'b00 || rdata !== 32'hA110_CAFE) err_cnt = err_cnt + 1;
+
+        // Back-to-back pipelined pair under B/R backpressure
+        u_mst.write_pipelined_pair(32'h0000_00E0, 32'h1122_3344, 4'hF, 3'd0,
+                                   32'h0000_00E4, 32'h5566_7788, 4'hF, 3'd0,
+                                   4, resp, resp1, ok);
+        if (!ok || resp !== 2'b00 || resp1 !== 2'b00) err_cnt = err_cnt + 1;
+        u_mst.read_pipelined_pair(32'h0000_00E0, 3'd0, 32'h0000_00E4, 3'd0,
+                                  4, rdata, resp, rdata1, resp1, ok);
+        if (!ok || resp !== 2'b00 || resp1 !== 2'b00 || rdata !== 32'h1122_3344 || rdata1 !== 32'h5566_7788) err_cnt = err_cnt + 1;
 
         m_mode = AXI_M_RANDOM;
         s_mode = AXI_S_RANDOM;

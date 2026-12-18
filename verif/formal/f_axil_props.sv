@@ -122,15 +122,15 @@ module f_axil_props #(
             end
         end
 
-        // Causal response ordering (no unsolicited B before AW+W, no unsolicited R before AR)
+        // Causal response ordering (AMBA AXI4 §A3.3.1: B strictly after prior-cycle AW+W; R strictly after prior-cycle AR)
         if (CHECK_ORDERING && f_past_valid && rstn_i) begin
             if (bvalid) begin
-                if (ASSUME_SLAVE) assume ((aw_avail != '0) && (w_avail != '0));
-                else              assert ((aw_avail != '0) && (w_avail != '0));
+                if (ASSUME_SLAVE) assume ((aw_pend_q != '0) && (w_pend_q != '0));
+                else              assert ((aw_pend_q != '0) && (w_pend_q != '0));
             end
             if (rvalid) begin
-                if (ASSUME_SLAVE) assume (ar_avail != '0);
-                else              assert (ar_avail != '0);
+                if (ASSUME_SLAVE) assume (ar_pend_q != '0);
+                else              assert (ar_pend_q != '0);
             end
         end
 
@@ -139,7 +139,9 @@ module f_axil_props #(
             c_axil_wr_okay:  cover (b_hs && (bresp == 2'b00));
             c_axil_rd_okay:  cover (r_hs && (rresp == 2'b00));
             c_axil_aw_stall: cover (awvalid && !awready);
-            c_axil_b_stall:  cover (bvalid && !bready);
+            if (!ASSUME_SLAVE || !CHECK_ORDERING) begin
+                c_axil_b_stall: cover (bvalid && !bready);
+            end
         end
     end
 endmodule

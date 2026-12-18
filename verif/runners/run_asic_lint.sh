@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Portable ASIC Static Sign-Off & Structural Netlist Purity Runner (Yosys/Slang + ihp-sg13cmos5l)
+# Portable ASIC Static Sign-Off & Structural Netlist Purity Runner (Yosys/Slang + Verilator + ihp-sg13cmos5l)
 #   Stage 1: Static RTL ASIC purity audit (FPGA reg initializers, unguarded initial blocks,
 #            FPGA-only RAM/SRL synthesis attributes, and unused/silently-dropped parameters)
-#   Stage 2: Yosys-Slang elaboration, hazardous lint warnings, 0-latch, and 0-comb-loop gate
+#   Stage 2: Yosys-Slang elaboration, multi-driver check, 0-latch/0-loop gate, and Verilator
+#            structural lint (ASCRANGE, MULTIDRIVEN, UNOPTFLAT, LATCH, COMBDLY, PROCASSINIT)
+#            across optional --sweep parameter corners
 #   Stage 3: ihp-sg13cmos5l structural gate-netlist purity check (0 $print/initial/$write leaks)
 set -euo pipefail
 
@@ -13,14 +15,16 @@ PDK_ROOT="${PDK_ROOT:-$HOME/.ciel/ihp-sg13/ihp-sg13cmos5l}"
 LIB="${LIB:-$PDK_ROOT/libs.ref/sg13cmos5l_stdcell/lib/sg13cmos5l_stdcell_typ_1p20V_25C.lib}"
 TOP=""
 PARAMS=""
+SWEEPS=()
 WORK_DIR=""
 NO_SYNTH=0
+NO_VERILATOR=0
 SCAN_ONLY=0
 STRICT_WARNINGS=0
 FILES=()
 
 usage() {
-    echo "Usage: $0 [--top <module>] [--params \"-G P=V\"] [--liberty <path.lib>] [--work dir] [--no-synth] [--scan-only] [--strict-warnings] --files <f1> [f2 ...]"
+    echo "Usage: $0 [--top <module>] [--params \"-G P=V\"] [--sweep \"-G P=V\" ...] [--liberty <path.lib>] [--work dir] [--no-synth] [--no-verilator] [--scan-only] [--strict-warnings] --files <f1> [f2 ...]"
     exit 1
 }
 
@@ -28,9 +32,11 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --top)             TOP="$2"; shift 2 ;;
         --params)          PARAMS="$2"; shift 2 ;;
+        --sweep)           SWEEPS+=("$2"); shift 2 ;;
         --liberty)         LIB="$2"; shift 2 ;;
         --work)            WORK_DIR="$2"; shift 2 ;;
         --no-synth)        NO_SYNTH=1; shift ;;
+        --no-verilator)    NO_VERILATOR=1; shift ;;
         --scan-only)       SCAN_ONLY=1; shift ;;
         --strict-warnings) STRICT_WARNINGS=1; shift ;;
         --files)           shift; while [[ $# -gt 0 && "$1" != --* ]]; do FILES+=("$1"); shift; done ;;
@@ -389,36 +395,102 @@ if ! command -v yosys >/dev/null 2>&1; then
     set -u
 fi
 
-SLANG_LOG="$WORK_DIR/${TOP}_slang_lint.log"
-echo "=== [buskit_verif][ASIC-LINT 2/3] Yosys-Slang Elaboration, Lint, 0-Latch & 0-Loop Gate ($TOP) ==="
-set +e
-yosys -m slang -p "
-    read_slang --top $TOP $PARAMS ${FILES[*]};
-    prep -top $TOP -flatten;
-    scc -expect 0;
-    select -assert-none t:\$dlatch t:\$adlatch t:\$dlatchsr;
-" >"$SLANG_LOG" 2>&1
-YOSYS_LINT_RC=$?
-set -e
+if [[ ${#SWEEPS[@]} -eq 0 ]]; then
+    SWEEPS=("$PARAMS")
+fi
 
-if [[ "$YOSYS_LINT_RC" -ne 0 ]]; then
-    echo "[FAIL][ASIC-LINT 2/3] Yosys-Slang elaboration / 0-latch / 0-loop gate FAILED (see $SLANG_LOG)"
-    grep -iE "error:|assert|scc|dlatch" "$SLANG_LOG" | head -n 20 || true
-    FAILURES=$((FAILURES + 1))
-else
-    SLANG_WARNS=$(grep -cE ": warning:" "$SLANG_LOG" || true)
-    HAZARD_WARNS=$(grep -cE ": warning:.*(shift-count-overflow|shift count|\[-1:0\]|reversed|negative)" "$SLANG_LOG" || true)
-    if [[ "$HAZARD_WARNS" -gt 0 ]]; then
-        echo "[FAIL][ASIC-LINT 2/3] Slang reported $HAZARD_WARNS hazardous elaboration warning(s) (shift overflow / reversed range):"
-        grep -E ": warning:.*(shift-count-overflow|shift count|\[-1:0\]|reversed|negative)" "$SLANG_LOG" | head -n 15 || true
-        FAILURES=$((FAILURES + 1))
-    elif [[ "$STRICT_WARNINGS" -eq 1 && "$SLANG_WARNS" -gt 0 ]]; then
-        echo "[FAIL][ASIC-LINT 2/3] --strict-warnings active and Slang reported $SLANG_WARNS warning(s):"
-        grep -E ": warning:" "$SLANG_LOG" | head -n 15 || true
-        FAILURES=$((FAILURES + 1))
+echo "=== [buskit_verif][ASIC-LINT 2/3] Yosys-Slang + Check + Verilator Structural Lint ($TOP, ${#SWEEPS[@]} corner(s)) ==="
+STAGE2_FAIL=0
+CORNER_IDX=0
+
+for CUR_PARAMS in "${SWEEPS[@]}"; do
+    CORNER_IDX=$((CORNER_IDX + 1))
+    SLANG_LOG="$WORK_DIR/${TOP}_slang_lint_c${CORNER_IDX}.log"
+    VERIL_LOG="$WORK_DIR/${TOP}_verilator_lint_c${CORNER_IDX}.log"
+    CORNER_LABEL="${CUR_PARAMS:-default}"
+
+    set +e
+    yosys -m slang -p "
+        read_slang --top $TOP $CUR_PARAMS ${FILES[*]};
+        proc;
+        check;
+        prep -top $TOP -flatten;
+        scc -expect 0;
+        select -assert-none t:\$dlatch t:\$adlatch t:\$dlatchsr;
+    " >"$SLANG_LOG" 2>&1
+    YOSYS_LINT_RC=$?
+    set -e
+
+    if [[ "$YOSYS_LINT_RC" -ne 0 ]]; then
+        echo "[FAIL][ASIC-LINT 2/3][corner #$CORNER_IDX: $CORNER_LABEL] Yosys-Slang elaboration / 0-latch / 0-loop gate FAILED (see $SLANG_LOG)"
+        grep -iE "error:|assert|scc|dlatch|multiple conflicting drivers" "$SLANG_LOG" | head -n 20 || true
+        STAGE2_FAIL=1
     else
-        echo "[PASS][ASIC-LINT 2/3] 0 errors, 0 latches, 0 comb loops, 0 hazardous warnings (total slang warnings=$SLANG_WARNS)"
+        MULTI_DRV=$(grep -cE "multiple conflicting drivers" "$SLANG_LOG" || true)
+        SLANG_WARNS=$(grep -cE ": warning:" "$SLANG_LOG" || true)
+        HAZARD_WARNS=$(grep -cE ": warning:.*(shift-count-overflow|shift count|\[-1:0\]|reversed|negative)" "$SLANG_LOG" || true)
+        if [[ "$MULTI_DRV" -gt 0 ]]; then
+            echo "[FAIL][ASIC-LINT 2/3][corner #$CORNER_IDX: $CORNER_LABEL] Yosys check detected $MULTI_DRV multiple-conflicting-driver signal(s):"
+            grep -E "multiple conflicting drivers" "$SLANG_LOG" | head -n 15 || true
+            STAGE2_FAIL=1
+        elif [[ "$HAZARD_WARNS" -gt 0 ]]; then
+            echo "[FAIL][ASIC-LINT 2/3][corner #$CORNER_IDX: $CORNER_LABEL] Slang reported $HAZARD_WARNS hazardous elaboration warning(s):"
+            grep -E ": warning:.*(shift-count-overflow|shift count|\[-1:0\]|reversed|negative)" "$SLANG_LOG" | head -n 15 || true
+            STAGE2_FAIL=1
+        elif [[ "$STRICT_WARNINGS" -eq 1 && "$SLANG_WARNS" -gt 0 ]]; then
+            echo "[FAIL][ASIC-LINT 2/3][corner #$CORNER_IDX: $CORNER_LABEL] --strict-warnings active and Slang reported $SLANG_WARNS warning(s):"
+            grep -E ": warning:" "$SLANG_LOG" | head -n 15 || true
+            STAGE2_FAIL=1
+        else
+            echo "[PASS][ASIC-LINT 2/3][corner #$CORNER_IDX: $CORNER_LABEL] Yosys-Slang clean (0 multi-driver, 0 latches, 0 loops, slang_warns=$SLANG_WARNS)"
+        fi
     fi
+
+    if [[ "$NO_VERILATOR" -eq 0 ]] && command -v verilator >/dev/null 2>&1; then
+        # Translate "-G P=V" into Verilator "-GP=V"
+        VERIL_PARAMS=()
+        if [[ -n "$CUR_PARAMS" ]]; then
+            read -r -a RAW_P <<< "$CUR_PARAMS"
+            i=0
+            while [[ $i -lt ${#RAW_P[@]} ]]; do
+                if [[ "${RAW_P[$i]}" == "-G" && $((i + 1)) -lt ${#RAW_P[@]} ]]; then
+                    VERIL_PARAMS+=("-G${RAW_P[$((i + 1))]}")
+                    i=$((i + 2))
+                else
+                    VERIL_PARAMS+=("${RAW_P[$i]}")
+                    i=$((i + 1))
+                fi
+            done
+        fi
+
+        set +e
+        verilator --lint-only -Wall -Wno-fatal \
+            -Wno-DECLFILENAME -Wno-UNUSED -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
+            -Wno-PINCONNECTEMPTY -Wno-SYNCASYNCNET -Wno-EOFNEWLINE -Wno-TIMESCALEMOD \
+            "${VERIL_PARAMS[@]}" --top-module "$TOP" "${FILES[@]}" >"$VERIL_LOG" 2>&1
+        VERIL_RC=$?
+        set -e
+
+        VERIL_HAZARDS=$(grep -cE "%(Error|Warning)-(ASCRANGE|MULTIDRIVEN|UNOPTFLAT|LATCH|COMBDLY|PROCASSINIT|REDEFMACRO|PINMISSING):" "$VERIL_LOG" || true)
+        VERIL_ERRORS=$(grep -cE "^%Error" "$VERIL_LOG" || true)
+        VERIL_WARNS=$(grep -cE "^%Warning-" "$VERIL_LOG" || true)
+
+        if [[ "$VERIL_RC" -ne 0 || "$VERIL_ERRORS" -gt 0 || "$VERIL_HAZARDS" -gt 0 ]]; then
+            echo "[FAIL][ASIC-LINT 2/3][Verilator][corner #$CORNER_IDX: $CORNER_LABEL] errors=$VERIL_ERRORS hazardous_warnings=$VERIL_HAZARDS (see $VERIL_LOG):"
+            grep -E "^%Error|%(Error|Warning)-(ASCRANGE|MULTIDRIVEN|UNOPTFLAT|LATCH|COMBDLY|PROCASSINIT|REDEFMACRO|PINMISSING):" "$VERIL_LOG" | head -n 15 || true
+            STAGE2_FAIL=1
+        elif [[ "$STRICT_WARNINGS" -eq 1 && "$VERIL_WARNS" -gt 0 ]]; then
+            echo "[FAIL][ASIC-LINT 2/3][Verilator][corner #$CORNER_IDX: $CORNER_LABEL] --strict-warnings active and Verilator reported $VERIL_WARNS warning(s):"
+            grep -E "^%Warning-" "$VERIL_LOG" | head -n 15 || true
+            STAGE2_FAIL=1
+        else
+            echo "[PASS][ASIC-LINT 2/3][Verilator][corner #$CORNER_IDX: $CORNER_LABEL] 0 errors, 0 hazardous warnings (ASCRANGE/MULTIDRIVEN/UNOPTFLAT/LATCH/COMBDLY; total_warns=$VERIL_WARNS)"
+        fi
+    fi
+done
+
+if [[ "$STAGE2_FAIL" -ne 0 ]]; then
+    FAILURES=$((FAILURES + 1))
 fi
 
 if [[ "$NO_SYNTH" -eq 0 ]]; then
@@ -427,10 +499,11 @@ if [[ "$NO_SYNTH" -eq 0 ]]; then
     SYNTH_LOG="$WORK_DIR/${TOP}_asic_synth.log"
     PPA_TXT="$WORK_DIR/${TOP}_asic_ppa.txt"
 
+    SYNTH_PARAMS="${PARAMS:-${SWEEPS[0]}}"
     echo "=== [buskit_verif][ASIC-LINT 3/3] ihp-sg13cmos5l Structural Gate-Netlist Purity ($TOP) ==="
     set +e
     yosys -m slang -q -l "$SYNTH_LOG" -p "
-        read_slang --top $TOP $PARAMS ${FILES[*]};
+        read_slang --top $TOP $SYNTH_PARAMS ${FILES[*]};
         synth -nofsm -top $TOP;
         dfflibmap -liberty $LIB;
         abc -liberty $LIB;

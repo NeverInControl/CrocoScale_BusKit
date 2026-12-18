@@ -187,12 +187,12 @@ module f_axi4_props #(
 
         if (CHECK_ORDERING && f_past_valid && rstn_i) begin
             if (bvalid) begin
-                if (ASSUME_SLAVE) assume ((aw_avail != '0) && (wlast_avail != '0));
-                else              assert ((aw_avail != '0) && (wlast_avail != '0));
+                if (ASSUME_SLAVE) assume ((aw_pend_q != '0) && (wlast_pend_q != '0));
+                else              assert ((aw_pend_q != '0) && (wlast_pend_q != '0));
             end
             if (rvalid) begin
-                if (ASSUME_SLAVE) assume (ar_avail != '0);
-                else              assert (ar_avail != '0);
+                if (ASSUME_SLAVE) assume (ar_pend_q != '0);
+                else              assert (ar_pend_q != '0);
             end
         end
 
